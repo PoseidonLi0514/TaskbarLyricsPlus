@@ -1574,7 +1574,8 @@ fn session(
                 "transparent":GetWindowLongW(hwnd,GWL_EXSTYLE) as u32&WS_EX_TRANSPARENT!=0,
                 "size":[r.right-r.left,r.bottom-r.top],"scale":scale,
                 "timeline":listener.as_ref().map(Listener::has_timeline),"polls":listener.as_ref().map(|l|l.polls),"metadata":listener.as_ref().map(|l|l.received),
-                "tracked_seconds":listener.as_ref().map(Listener::tracked),"cover":surface.app.cover.is_some(),"player_cover":listener.as_ref().map(Listener::player_cover),"gap_found":space.is_some(),"playing":listener.as_ref().map(Listener::active),"cached":listener.as_ref().map(Listener::cached)
+                "tracked_seconds":listener.as_ref().map(Listener::tracked),"cover":surface.app.cover.is_some(),"player_cover":listener.as_ref().map(Listener::player_cover),"gap_found":space.is_some(),"playing":listener.as_ref().map(Listener::active),"cached":listener.as_ref().map(Listener::cached),
+                "favorite_enabled":surface.app.favorite_enabled,"favorite":surface.app.favorite
             });
             std::fs::write(path, report.to_string())?;
         }

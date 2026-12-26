@@ -1499,6 +1499,8 @@ impl Popup {
             || self.card.meta.shuffle_enabled != meta.shuffle_enabled
             || self.card.meta.repeat != meta.repeat
             || self.card.meta.repeat_enabled != meta.repeat_enabled
+            || self.card.meta.favorite != meta.favorite
+            || self.card.meta.favorite_enabled != meta.favorite_enabled
             || self.card.meta.active_line != meta.active_line
             || self.card.meta.online_enabled != meta.online_enabled
             || self.card.meta.position_ms / 250 != meta.position_ms / 250
@@ -1820,7 +1822,7 @@ pub fn check() {
     if card.max_scroll > 1. {
         assert!(card.wheel(-120));
     }
-    let p = Popup::build(
+    let mut p = Popup::build(
         card,
         RECT {
             left: 1500,
@@ -1838,6 +1840,12 @@ pub fn check() {
     )
     .unwrap();
     assert!(p.anchor_x >= 0 && p.anchor_y >= 0);
+    // 暂停状态下仅收藏态变化时，浮窗也必须标记重绘。
+    p.dirty = false;
+    let mut toggled = p.card.meta.clone();
+    toggled.favorite = Some(false);
+    p.sync(toggled, Vec::new, || None);
+    assert!(p.dirty);
 }
 
 pub fn samples(dir: &std::path::Path) {

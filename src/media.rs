@@ -485,6 +485,7 @@ impl Listener {
             let mut fav_track = String::new();
             let mut fav_state: Option<bool> = None;
             let mut fav_recheck_at: Option<Instant> = None;
+            let mut fav_retries = 0u8;
             let mut fast_until: Option<Instant> = None;
             let mut empty_polls = 0u32;
             loop {
@@ -529,16 +530,30 @@ impl Listener {
                             let track_id = format!("{}\0{}", s.key.1, s.key.2);
                             let track_changed = fav_track != track_id;
                             let due = fav_recheck_at.is_some_and(|t| Instant::now() >= t);
-                            if track_changed || due {
+                            if track_changed {
                                 fav_track = track_id;
-                                fav_recheck_at = None;
+                                fav_retries = 0;
                                 fav_state = qqmusic::favorite_state();
+                                // 切歌或跨设备同步后底栏红心可能滞后于 SMTC，800ms 后补查一次。
+                                fav_recheck_at = Some(Instant::now() + Duration::from_millis(800));
+                            } else if due {
+                                fav_recheck_at = None;
+                                let fresh = qqmusic::favorite_state();
+                                if fresh.is_some() {
+                                    fav_state = fresh;
+                                    fav_retries = 0;
+                                } else if fav_retries < 2 {
+                                    fav_retries += 1;
+                                    fav_recheck_at =
+                                        Some(Instant::now() + Duration::from_millis(1500));
+                                }
                             }
                             s.favorite = fav_state;
                         } else {
                             fav_track.clear();
                             fav_state = None;
                             fav_recheck_at = None;
+                            fav_retries = 0;
                         }
                         last_playing = s.playing;
                         last_dur_ms = s.duration_ms;
@@ -554,6 +569,7 @@ impl Listener {
                             fav_track.clear();
                             fav_state = None;
                             fav_recheck_at = None;
+                            fav_retries = 0;
                             empty_polls = 0;
                         }
                         (None, None)
@@ -670,13 +686,18 @@ impl Listener {
                                     if let Some(next_fav) = qqmusic::toggle_favorite_uia() {
                                         fav_state = Some(next_fav);
                                     }
+                                    fav_retries = 0;
                                     fav_recheck_at =
                                         Some(Instant::now() + Duration::from_millis(450));
                                 }
                             }
                             Command::RefreshFavorite => {
                                 if qq_desktop {
-                                    fav_state = qqmusic::favorite_state();
+                                    let fresh = qqmusic::favorite_state();
+                                    if fresh.is_some() || fav_state.is_none() {
+                                        fav_state = fresh;
+                                    }
+                                    fav_retries = 0;
                                     fav_recheck_at = None;
                                 }
                             }

@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     ffi::c_void,
     path::PathBuf,
-    ptr::null,
+    ptr::{null, null_mut},
     time::{Duration, Instant},
 };
 
@@ -1294,7 +1294,7 @@ pub enum Control {
     Pause,
 }
 
-fn find_daemon_pid() -> Option<u32> {
+fn find_daemon_window() -> Option<(windows_sys::Win32::Foundation::HWND, u32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
     unsafe {
         // FindWindowW 仅检索当前桌面会话内的顶层窗口。
@@ -1304,7 +1304,22 @@ fn find_daemon_pid() -> Option<u32> {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        (pid != 0).then_some(pid)
+        (pid != 0).then_some((hwnd, pid))
+    }
+}
+
+fn find_daemon_pid() -> Option<u32> {
+    find_daemon_window().map(|(_, pid)| pid)
+}
+
+fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize])
     }
 }
 
@@ -1370,26 +1385,30 @@ pub fn send_control(action: Control) -> bool {
     true
 }
 
-fn find_main_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
+fn find_main_window(pid: u32, daemon_title: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
         UI::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+                EnumWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowTextW,
+                GetWindowThreadProcessId,
             },
         },
     };
-    struct Ctx {
+    struct Ctx<'a> {
         pid: u32,
-        found: Vec<HWND>,
+        daemon_title: &'a str,
+        exact: Option<HWND>,
+        fallback: Option<HWND>,
     }
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
         unsafe {
-            let ctx = &mut *(lparam as *mut Ctx);
+            let ctx = &mut *(lparam as *mut Ctx<'_>);
             let mut wpid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut wpid);
-            if wpid != ctx.pid || IsWindowEnabled(hwnd) == 0 {
+            if wpid != ctx.pid || IsWindowEnabled(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null()
+            {
                 return 1;
             }
             let mut cls = [0u16; 64];
@@ -1397,23 +1416,40 @@ fn find_main_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
             if cn <= 0 || String::from_utf16_lossy(&cls[..cn as usize]) != "TXGuiFoundation" {
                 return 1;
             }
-            let mut title = [0u16; 256];
+            let mut title = [0u16; 512];
             let tn = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
             if tn <= 0 {
                 return 1;
             }
             let text = String::from_utf16_lossy(&title[..tn as usize]);
-            if text.contains(" - ") || text.contains("QQ音乐") {
-                ctx.found.push(hwnd);
+            if !ctx.daemon_title.is_empty() && text == ctx.daemon_title {
+                ctx.exact = Some(hwnd);
+                return 0;
+            }
+            if ctx.fallback.is_none() && (text.contains(" - ") || text.contains("QQ音乐")) {
+                ctx.fallback = Some(hwnd);
             }
             1
         }
     }
-    let mut ctx = Ctx { pid, found: vec![] };
+    let mut ctx = Ctx {
+        pid,
+        daemon_title,
+        exact: None,
+        fallback: None,
+    };
     unsafe {
-        EnumWindows(Some(visit), (&mut ctx as *mut Ctx) as LPARAM);
+        EnumWindows(Some(visit), (&mut ctx as *mut Ctx<'_>) as LPARAM);
     }
-    ctx.found.into_iter().next()
+    ctx.exact.or(ctx.fallback)
+}
+
+fn find_main_player() -> Option<(u32, windows_sys::Win32::Foundation::HWND)> {
+    let (daemon, pid) = find_daemon_window()?;
+    process_exe(pid)?;
+    let title = window_title(daemon);
+    let hwnd = find_main_window(pid, &title)?;
+    Some((pid, hwnd))
 }
 
 struct BackgroundReveal {
@@ -1474,6 +1510,10 @@ impl BackgroundReveal {
                 was_hidden_iconic: !visible && iconic,
             })
         }
+    }
+
+    fn needs_layout(&self) -> bool {
+        self.temp_style != 0
     }
 
     fn notify_layout(&self) {
@@ -1561,19 +1601,16 @@ pub fn seek_uia(target_ms: u64, duration_ms: u64) -> bool {
     if duration_ms == 0 {
         return false;
     }
-    let Some(pid) = find_daemon_pid() else {
-        return false;
-    };
-    if process_exe(pid).is_none() {
-        return false;
-    }
-    let Some(hwnd) = find_main_window(pid) else {
+    let Some((pid, hwnd)) = find_main_player() else {
         return false;
     };
     let Some(guard) = BackgroundReveal::open(hwnd, pid) else {
         return false;
     };
     guard.notify_layout();
+    if guard.needs_layout() {
+        std::thread::sleep(Duration::from_millis(95));
+    }
 
     unsafe {
         let prev_dpi = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
@@ -1693,14 +1730,7 @@ pub fn seek_uia(target_ms: u64, duration_ms: u64) -> bool {
                     let Ok(r) = child.CurrentBoundingRectangle() else {
                         continue;
                     };
-                    let w = r.right - r.left;
-                    let h = r.bottom - r.top;
-                    if w >= 100
-                        && h > 5
-                        && r.bottom >= origin.y + (ch * 9 / 10)
-                        && r.top < origin.y + ch
-                        && (h < ch / 2 || w >= cw * 35 / 100)
-                    {
+                    if can_contain_footer_rect(r.left, r.top, r.right, r.bottom, origin.y, cw, ch) {
                         stack.push(child);
                     }
                 }
@@ -1760,35 +1790,223 @@ unsafe fn send_client_click(hwnd: windows_sys::Win32::Foundation::HWND, px: i32,
     }
 }
 
-unsafe fn favorite_condition(
-    uia: &windows::Win32::UI::Accessibility::IUIAutomation2,
-) -> Option<windows::Win32::UI::Accessibility::IUIAutomationCondition> {
-    use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::Accessibility::*;
-    unsafe {
-        let btn = uia
-            .CreatePropertyCondition(
-                UIA_ControlTypePropertyId,
-                &VARIANT::from(UIA_ButtonControlTypeId.0),
-            )
-            .ok()?;
-        let like = uia
-            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("我喜欢"))
-            .ok()?;
-        let unlike = uia
-            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("取消喜欢"))
-            .ok()?;
-        let either = uia.CreateOrCondition(&like, &unlike).ok()?;
-        uia.CreateAndCondition(&btn, &either).ok()
+const MSAA_OBJID_CLIENT: u32 = 0xFFFF_FFFC;
+const MSAA_ROLE_PUSHBUTTON: i32 = 43;
+const MSAA_STATE_UNAVAILABLE: i32 = 0x1;
+const MSAA_STATE_INVISIBLE: i32 = 0x8000;
+/// QQ 音乐桌面端 MSAA 树中底部播放控制区（歌曲详情页优先，主界面底栏次之）的按钮组路径。
+const MSAA_FOOTER_PATHS: &[&[i32]] = &[&[1, 1, 10, 0, 0], &[1, 0, 0, 4, 0, 1]];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FooterFavorite {
+    liked: bool,
+    rect: Option<(i32, i32, i32, i32)>,
+}
+
+fn parse_favorite_name(name: &str) -> Option<bool> {
+    match name.trim() {
+        "取消喜欢" => Some(true),
+        "我喜欢" => Some(false),
+        _ => None,
     }
 }
 
-/// 通过 UIA 只读检测 QQ 音乐当前歌曲是否已收藏（窗口最小化或隐藏至托盘时无需显露窗口）。
-pub fn favorite_state() -> Option<bool> {
+fn is_footer_action_marker(name: &str) -> bool {
+    let s = name.trim();
+    s == "更多" || s.starts_with("评论") || s == "收起歌曲详情页" || s.starts_with("删除这首")
+}
+
+/// 验证同一容器内的直接按钮集合是否属于 QQ 音乐底栏播放控制区，并返回唯一的收藏按钮。
+/// 歌单/最近播放等列表行中的“我喜欢”按钮不存在“更多 / 评论 / 收起歌曲详情页”等同级底栏按钮，会被过滤掉。
+fn resolve_footer_favorite(buttons: &[(&str, bool, bool)]) -> Option<(usize, bool)> {
+    if !buttons
+        .iter()
+        .any(|(name, _, _)| is_footer_action_marker(name))
+    {
+        return None;
+    }
+    let mut found = None;
+    for (idx, &(name, enabled, visible)) in buttons.iter().enumerate() {
+        let Some(liked) = parse_favorite_name(name) else {
+            continue;
+        };
+        if !enabled || !visible {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some((idx, liked));
+    }
+    found
+}
+
+fn can_contain_footer_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    origin_y: i32,
+    cw: i32,
+    ch: i32,
+) -> bool {
+    let w = right - left;
+    let h = bottom - top;
+    w >= 100
+        && h > 5
+        && bottom >= origin_y + (ch * 9 / 10)
+        && top < origin_y + ch
+        && (h < ch / 2 || w >= cw * 35 / 100)
+}
+
+fn footer_click_point(
+    rect: (i32, i32, i32, i32),
+    origin_x: i32,
+    origin_y: i32,
+    cw: i32,
+    ch: i32,
+) -> Option<(i32, i32)> {
+    let (x, y, w, h) = rect;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let cx = x + w / 2 - origin_x;
+    let cy = y + h / 2 - origin_y;
+    (cx >= 0 && cx < cw && cy >= ch * 3 / 4 && cy < ch).then_some((cx, cy))
+}
+
+unsafe fn read_msaa_footer_group(
+    root: &windows::Win32::UI::Accessibility::IAccessible,
+    path: &[i32],
+) -> Option<FooterFavorite> {
+    use windows::{
+        Win32::{
+            System::{Com::IDispatch, Variant::VARIANT},
+            UI::Accessibility::{AccessibleChildren, IAccessible},
+        },
+        core::Interface,
+    };
+    let self_var = VARIANT::from(0i32);
+    let mut node = root.clone();
+    for (depth, &step) in path.iter().enumerate() {
+        let mut slot = [VARIANT::default()];
+        let mut obtained = 0i32;
+        if unsafe { AccessibleChildren(&node, step, &mut slot, &mut obtained) }.is_err()
+            || obtained != 1
+        {
+            return None;
+        }
+        let disp = IDispatch::try_from(&slot[0]).ok()?;
+        let next: IAccessible = disp.cast().ok()?;
+        // 跳过未激活页面（如收起状态的歌曲详情页 [1, 1]），避免读到残留状态。
+        if depth >= 1 {
+            let state = unsafe { next.get_accState(&self_var) }
+                .ok()
+                .and_then(|v| i32::try_from(&v).ok())
+                .unwrap_or(0);
+            if (state & MSAA_STATE_INVISIBLE) != 0 {
+                return None;
+            }
+        }
+        node = next;
+    }
+
+    let count = unsafe { node.accChildCount() }.ok()?;
+    if count <= 0 || count > 32 {
+        return None;
+    }
+    let mut raw_children = vec![VARIANT::default(); count as usize];
+    let mut obtained = 0i32;
+    if unsafe { AccessibleChildren(&node, 0, &mut raw_children, &mut obtained) }.is_err()
+        || obtained <= 0
+    {
+        return None;
+    }
+
+    let mut entries: Vec<(String, bool, bool, IAccessible, VARIANT)> = Vec::new();
+    for child in &raw_children[..obtained as usize] {
+        let (target, child_var) = if let Ok(disp) = IDispatch::try_from(child) {
+            let Ok(acc) = disp.cast::<IAccessible>() else {
+                continue;
+            };
+            (acc, VARIANT::from(0i32))
+        } else if let Ok(cid) = i32::try_from(child)
+            && cid > 0
+        {
+            (node.clone(), VARIANT::from(cid))
+        } else {
+            continue;
+        };
+        let role = unsafe { target.get_accRole(&child_var) }
+            .ok()
+            .and_then(|v| i32::try_from(&v).ok())
+            .unwrap_or(0);
+        if role != MSAA_ROLE_PUSHBUTTON {
+            continue;
+        }
+        let state = unsafe { target.get_accState(&child_var) }
+            .ok()
+            .and_then(|v| i32::try_from(&v).ok())
+            .unwrap_or(0);
+        let Ok(name) = (unsafe { target.get_accName(&child_var) }) else {
+            continue;
+        };
+        let enabled = (state & MSAA_STATE_UNAVAILABLE) == 0;
+        let visible = (state & MSAA_STATE_INVISIBLE) == 0;
+        entries.push((name.to_string(), enabled, visible, target, child_var));
+    }
+
+    let summary: Vec<(&str, bool, bool)> = entries
+        .iter()
+        .map(|(n, en, vis, _, _)| (n.as_str(), *en, *vis))
+        .collect();
+    let (idx, liked) = resolve_footer_favorite(&summary)?;
+    let (_, _, _, target, child_var) = &entries[idx];
+    let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+    let rect = unsafe { target.accLocation(&mut x, &mut y, &mut w, &mut h, child_var) }
+        .ok()
+        .and_then(|_| (w > 0 && h > 0).then_some((x, y, w, h)));
+    Some(FooterFavorite { liked, rect })
+}
+
+unsafe fn find_footer_favorite_msaa(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<FooterFavorite> {
+    use windows::{
+        Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible},
+        core::Interface,
+    };
+    let mut raw: *mut c_void = null_mut();
+    unsafe {
+        AccessibleObjectFromWindow(
+            windows::Win32::Foundation::HWND(hwnd as *mut c_void),
+            MSAA_OBJID_CLIENT,
+            &IAccessible::IID,
+            &mut raw,
+        )
+        .ok()?;
+    }
+    if raw.is_null() {
+        return None;
+    }
+    let root = unsafe { IAccessible::from_raw(raw) };
+    for &path in MSAA_FOOTER_PATHS {
+        if let Some(hit) = unsafe { read_msaa_footer_group(&root, path) } {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+unsafe fn find_footer_favorite_uia(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    origin_x: i32,
+    origin_y: i32,
+    cw: i32,
+    ch: i32,
+    allow_offscreen: bool,
+) -> Option<FooterFavorite> {
     use windows::Win32::{System::Com::*, UI::Accessibility::*};
-    let pid = find_daemon_pid()?;
-    process_exe(pid)?;
-    let hwnd = find_main_window(pid)?;
     unsafe {
         let uia: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1797,39 +2015,119 @@ pub fn favorite_state() -> Option<bool> {
         let root = uia
             .ElementFromHandle(windows::Win32::Foundation::HWND(hwnd as *mut c_void))
             .ok()?;
-        let cond = favorite_condition(&uia)?;
-        let arr = root.FindAll(TreeScope_Descendants, &cond).ok()?;
-        let count = arr.Length().unwrap_or(0).min(16);
-        let mut fallback = None;
-        for idx in 0..count {
-            let Ok(el) = arr.GetElement(idx) else {
-                continue;
-            };
-            if !el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
-                continue;
+        let control_view = uia.ControlViewCondition().ok()?;
+        let cache = uia.CreateCacheRequest().ok()?;
+        let _ = cache.AddProperty(UIA_ControlTypePropertyId);
+        let _ = cache.AddProperty(UIA_BoundingRectanglePropertyId);
+        let _ = cache.AddProperty(UIA_IsOffscreenPropertyId);
+        let _ = cache.AddProperty(UIA_IsEnabledPropertyId);
+        let _ = cache.SetTreeScope(TreeScope_Element);
+        let _ = cache.SetTreeFilter(&control_view);
+
+        let has_bounds = cw >= 300 && ch >= 200;
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let mut stack = vec![(root, 0u8)];
+        let mut visited = 0usize;
+        let mut offscreen_fallback: Option<FooterFavorite> = None;
+
+        while let Some((node, depth)) = stack.pop() {
+            if visited >= 450 || Instant::now() > deadline {
+                break;
             }
-            let Ok(name) = el.CurrentName() else {
+            let Ok(children) = node.FindAllBuildCache(TreeScope_Children, &control_view, &cache)
+            else {
                 continue;
             };
-            let liked = match name.to_string().as_str() {
-                "取消喜欢" => true,
-                "我喜欢" => false,
-                _ => continue,
-            };
-            if el.CurrentIsOffscreen().is_ok_and(|b| !b.as_bool()) {
-                return Some(liked);
+            let count = children.Length().unwrap_or(0).min(64);
+            let mut buttons: Vec<(String, bool, bool, Option<(i32, i32, i32, i32)>)> = Vec::new();
+            let mut containers = Vec::new();
+
+            for idx in 0..count {
+                visited += 1;
+                if visited >= 450 {
+                    break;
+                }
+                let Ok(child) = children.GetElement(idx) else {
+                    continue;
+                };
+                let Ok(kind) = child.CachedControlType() else {
+                    continue;
+                };
+                if kind == UIA_ButtonControlTypeId {
+                    let Ok(name) = child.CurrentName() else {
+                        continue;
+                    };
+                    let enabled = child.CachedIsEnabled().is_ok_and(|b| b.as_bool());
+                    let offscreen = child.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+                    let rect = child.CachedBoundingRectangle().ok().and_then(|r| {
+                        let w = r.right - r.left;
+                        let h = r.bottom - r.top;
+                        (w > 0 && h > 0).then_some((r.left, r.top, w, h))
+                    });
+                    buttons.push((name.to_string(), enabled, !offscreen, rect));
+                } else if kind == UIA_PaneControlTypeId
+                    || kind == UIA_GroupControlTypeId
+                    || kind == UIA_CustomControlTypeId
+                    || kind == UIA_WindowControlTypeId
+                {
+                    let offscreen = child.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+                    if has_bounds {
+                        if offscreen {
+                            continue;
+                        }
+                        let Ok(r) = child.CachedBoundingRectangle() else {
+                            continue;
+                        };
+                        if can_contain_footer_rect(
+                            r.left, r.top, r.right, r.bottom, origin_y, cw, ch,
+                        ) {
+                            containers.push(child);
+                        }
+                    } else if allow_offscreen && depth < 7 && count <= 16 {
+                        containers.push(child);
+                    }
+                }
             }
-            if fallback.is_none() {
-                fallback = Some(liked);
+
+            if !buttons.is_empty() {
+                let onscreen_summary: Vec<(&str, bool, bool)> = buttons
+                    .iter()
+                    .map(|(n, en, vis, _)| (n.as_str(), *en, *vis))
+                    .collect();
+                if let Some((idx, liked)) = resolve_footer_favorite(&onscreen_summary) {
+                    let rect = buttons[idx].3;
+                    let clickable = !has_bounds
+                        || rect
+                            .and_then(|r| footer_click_point(r, origin_x, origin_y, cw, ch))
+                            .is_some();
+                    if clickable || allow_offscreen {
+                        return Some(FooterFavorite { liked, rect });
+                    }
+                }
+                if allow_offscreen && offscreen_fallback.is_none() {
+                    let any_summary: Vec<(&str, bool, bool)> = buttons
+                        .iter()
+                        .map(|(n, en, _, _)| (n.as_str(), *en, true))
+                        .collect();
+                    if let Some((idx, liked)) = resolve_footer_favorite(&any_summary) {
+                        offscreen_fallback = Some(FooterFavorite {
+                            liked,
+                            rect: buttons[idx].3,
+                        });
+                    }
+                }
+            }
+
+            for child in containers {
+                stack.push((child, depth + 1));
             }
         }
-        fallback
+        offscreen_fallback
     }
 }
 
-/// 通过 UIA 定位 QQ 音乐底栏“我喜欢 / 取消喜欢”按钮并点击切换，返回切换后的预期收藏状态。
-pub fn toggle_favorite_uia() -> Option<bool> {
-    use windows::Win32::{System::Com::*, UI::Accessibility::*};
+/// 通过 MSAA / UIA 只读检测 QQ 音乐底栏当前歌曲是否已收藏（窗口最小化或隐藏至托盘时无需显露窗口）。
+pub fn favorite_state() -> Option<bool> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::ClientToScreen,
@@ -1838,68 +2136,113 @@ pub fn toggle_favorite_uia() -> Option<bool> {
             WindowsAndMessaging::GetClientRect,
         },
     };
-    let pid = find_daemon_pid()?;
-    process_exe(pid)?;
-    let hwnd = find_main_window(pid)?;
+    let (_, hwnd) = find_main_player()?;
+    unsafe {
+        let prev_dpi = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+        let res = (|| -> Option<bool> {
+            if let Some(hit) = find_footer_favorite_msaa(hwnd) {
+                return Some(hit.liked);
+            }
+            let mut origin = POINT::default();
+            let mut client = RECT::default();
+            let (ox, oy, cw, ch) = if ClientToScreen(hwnd, &mut origin) != 0
+                && GetClientRect(hwnd, &mut client) != 0
+            {
+                (
+                    origin.x,
+                    origin.y,
+                    client.right - client.left,
+                    client.bottom - client.top,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+            find_footer_favorite_uia(hwnd, ox, oy, cw, ch, true).map(|hit| hit.liked)
+        })();
+        if !prev_dpi.is_null() {
+            SetThreadDpiAwarenessContext(prev_dpi);
+        }
+        res
+    }
+}
+
+/// 通过 MSAA / UIA 定位 QQ 音乐底栏“我喜欢 / 取消喜欢”按钮并点击切换，返回切换后的预期收藏状态。
+pub fn toggle_favorite_uia() -> Option<bool> {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::{
+            HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext},
+            WindowsAndMessaging::{
+                GetClientRect, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_MOUSEMOVE,
+            },
+        },
+    };
+    let (pid, hwnd) = find_main_player()?;
     let guard = BackgroundReveal::open(hwnd, pid)?;
     guard.notify_layout();
+    if guard.needs_layout() {
+        std::thread::sleep(Duration::from_millis(95));
+    }
 
     unsafe {
         let prev_dpi = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
         let res = (|| -> Option<bool> {
-            let mut origin = POINT::default();
-            let mut client = RECT::default();
-            if ClientToScreen(hwnd, &mut origin) == 0 || GetClientRect(hwnd, &mut client) == 0 {
-                return None;
-            }
-            let cw = client.right - client.left;
-            let ch = client.bottom - client.top;
-            if cw < 300 || ch < 200 {
-                return None;
-            }
-            let uia: IUIAutomation2 =
-                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-            let _ = uia.SetConnectionTimeout(800);
-            let _ = uia.SetTransactionTimeout(800);
-            let root = uia
-                .ElementFromHandle(windows::Win32::Foundation::HWND(hwnd as *mut c_void))
-                .ok()?;
-            let cond = favorite_condition(&uia)?;
-            let arr = root.FindAll(TreeScope_Descendants, &cond).ok()?;
-            let count = arr.Length().unwrap_or(0).min(16);
-            for idx in 0..count {
-                let Ok(el) = arr.GetElement(idx) else {
-                    continue;
-                };
-                if !el.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
-                    || el.CurrentIsOffscreen().is_ok_and(|b| b.as_bool())
+            let locate = || -> Option<(bool, i32, i32)> {
+                let mut origin = POINT::default();
+                let mut client = RECT::default();
+                if ClientToScreen(hwnd, &mut origin) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+                    return None;
+                }
+                let cw = client.right - client.left;
+                let ch = client.bottom - client.top;
+                if cw < 300 || ch < 200 {
+                    return None;
+                }
+                if let Some(hit) = find_footer_favorite_msaa(hwnd)
+                    && let Some(rect) = hit.rect
+                    && let Some((cx, cy)) = footer_click_point(rect, origin.x, origin.y, cw, ch)
                 {
-                    continue;
+                    return Some((hit.liked, cx, cy));
                 }
-                let Ok(r) = el.CurrentBoundingRectangle() else {
-                    continue;
-                };
-                let w = r.right - r.left;
-                let h = r.bottom - r.top;
-                let cx = (r.left + r.right) / 2 - origin.x;
-                let cy = (r.top + r.bottom) / 2 - origin.y;
-                if w <= 0 || h <= 0 || cx < 0 || cx >= cw || cy < ch * 3 / 4 || cy >= ch {
-                    continue;
+                let hit = find_footer_favorite_uia(hwnd, origin.x, origin.y, cw, ch, false)?;
+                let (cx, cy) = footer_click_point(hit.rect?, origin.x, origin.y, cw, ch)?;
+                Some((hit.liked, cx, cy))
+            };
+
+            let target = locate().or_else(|| {
+                // 歌曲详情页空闲时会把底栏滑出窗口外，发一次局部 WM_MOUSEMOVE 唤醒底栏后重试。
+                let mut client = RECT::default();
+                if GetClientRect(hwnd, &mut client) == 0 {
+                    return None;
                 }
-                let Ok(name) = el.CurrentName() else {
-                    continue;
-                };
-                let was_liked = match name.to_string().as_str() {
-                    "取消喜欢" => true,
-                    "我喜欢" => false,
-                    _ => continue,
-                };
-                if send_client_click(hwnd, cx, cy) {
-                    return Some(!was_liked);
+                let cw = client.right - client.left;
+                let ch = client.bottom - client.top;
+                if cw < 300 || ch < 200 {
+                    return None;
                 }
-                return None;
-            }
-            None
+                let px = cw / 2;
+                let py = ch - 20;
+                let lparam = ((py & 0xffff) << 16) | (px & 0xffff);
+                let mut out = 0usize;
+                if SendMessageTimeoutW(
+                    hwnd,
+                    WM_MOUSEMOVE,
+                    0,
+                    lparam as isize,
+                    SMTO_ABORTIFHUNG,
+                    300,
+                    &mut out,
+                ) == 0
+                {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                locate()
+            })?;
+
+            let (was_liked, cx, cy) = target;
+            send_client_click(hwnd, cx, cy).then_some(!was_liked)
         })();
         if !prev_dpi.is_null() {
             SetThreadDpiAwarenessContext(prev_dpi);
@@ -2030,4 +2373,67 @@ pub fn check() {
     assert_eq!(parse_clock_secs("03:45"), Some(225));
     assert_eq!(parse_clock_secs("1:02:03"), Some(3723));
     assert_eq!(parse_clock_secs("bad"), None);
+
+    // 3. 底栏收藏按钮判定：排除歌单/最近播放列表行，精准匹配主底栏与歌曲详情页底栏
+    assert_eq!(parse_favorite_name("取消喜欢"), Some(true));
+    assert_eq!(parse_favorite_name("我喜欢"), Some(false));
+    assert_eq!(parse_favorite_name("更多"), None);
+    assert_eq!(
+        resolve_footer_favorite(&[("我喜欢", true, true)]),
+        None,
+        "歌单列表行缺少底栏同级按钮，必须拒绝"
+    );
+    assert_eq!(
+        resolve_footer_favorite(&[("下载", true, false), ("取消喜欢", true, true)]),
+        None,
+        "带下载按钮的歌单行不是底栏"
+    );
+    assert_eq!(
+        resolve_footer_favorite(&[
+            ("更多", true, true),
+            ("取消喜欢", true, true),
+            ("评论999+", true, true),
+        ]),
+        Some((1, true))
+    );
+    assert_eq!(
+        resolve_footer_favorite(&[
+            ("收起歌曲详情页", true, true),
+            ("删除这首今日推荐歌曲", true, false),
+            ("更多", true, true),
+            ("我喜欢", true, true),
+            ("评论225", true, true),
+        ]),
+        Some((3, false))
+    );
+    assert_eq!(
+        resolve_footer_favorite(&[
+            ("收起歌曲详情页", true, true),
+            ("更多", false, true),
+            ("我喜欢", false, true),
+            ("评论225", false, true),
+        ]),
+        None,
+        "未展开的歌曲详情页按钮处于禁用态，必须忽略"
+    );
+    // 4. 底栏容器裁剪与点击坐标范围校验
+    assert!(can_contain_footer_rect(
+        373, 1144, 1581, 1260, 0, 1574, 1278
+    ));
+    assert!(
+        !can_contain_footer_rect(373, 114, 1581, 1126, 0, 1574, 1278),
+        "主内容歌单区不触达底部 10%，必须裁剪"
+    );
+    assert!(
+        !can_contain_footer_rect(25, 0, 373, 1278, 0, 1574, 1278),
+        "左侧窄栏不能当作底栏"
+    );
+    assert_eq!(
+        footer_click_point((469, 1193, 63, 53), 25, 0, 1574, 1278),
+        Some((475, 1219))
+    );
+    assert_eq!(
+        footer_click_point((809, 800, 49, 39), 25, 0, 1574, 1278),
+        None
+    );
 }
