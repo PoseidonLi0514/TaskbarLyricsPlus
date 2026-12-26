@@ -62,14 +62,7 @@ impl Display {
     pub fn initialized(&self) -> bool {
         self.mode.is_some()
     }
-    pub fn snap(
-        &mut self,
-        now: u64,
-        hover: bool,
-        info: bool,
-        buttons: bool,
-        width: f32,
-    ) -> Layers {
+    pub fn snap(&mut self, now: u64, hover: bool, info: bool, buttons: bool, width: f32) -> Layers {
         let goal = Layers {
             mask: hover as u8 as f32,
             slide: buttons as u8 as f32,

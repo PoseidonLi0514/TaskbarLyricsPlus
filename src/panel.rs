@@ -528,7 +528,9 @@ impl Panel {
                                     ui.request_repaint_after(std::time::Duration::from_millis(100));
                                 }
                                 if ui.button("发布页").clicked() {
-                                    link("https://github.com/ChissaQAQ/TaskbarLyrics/releases")
+                                    link(
+                                        "https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases",
+                                    )
                                 }
                             },
                         )
@@ -728,13 +730,13 @@ impl Panel {
                     for (name, desc, url) in [
                         (
                             "项目主页",
-                            "github.com/ChissaQAQ/TaskbarLyrics",
-                            "https://github.com/ChissaQAQ/TaskbarLyrics",
+                            "github.com/PoseidonLi0514/TaskbarLyricsPlus",
+                            "https://github.com/PoseidonLi0514/TaskbarLyricsPlus",
                         ),
                         (
                             "反馈问题",
                             "歌词抓错、显示异常或使用建议",
-                            "https://github.com/ChissaQAQ/TaskbarLyrics/issues",
+                            "https://github.com/PoseidonLi0514/TaskbarLyricsPlus/issues",
                         ),
                     ] {
                         row(ui, name, desc, |ui| {

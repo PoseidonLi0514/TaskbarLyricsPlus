@@ -12,7 +12,7 @@ use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
 const EXE: &str = "TaskbarLyrics.exe";
 const NEW: &str = "TaskbarLyrics-new.exe";
-const REPO: &str = "https://github.com/ChissaQAQ/TaskbarLyrics/releases/download/";
+const REPO: &str = "https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/download/";
 type Version = [u32; 4];
 fn version(s: &str) -> Option<Version> {
     let (s, rc) = match s.split_once("-rc.") {
@@ -64,8 +64,9 @@ fn select(list: &[Value], current: Version) -> Option<Release> {
         .map(|x| x.1)
 }
 fn latest() -> io::Result<Option<Release>> {
-    let data = crate::net::query("https://api.github.com/repos/ChissaQAQ/TaskbarLyrics/releases")
-        .ok_or_else(|| io::Error::other("检查失败，请检查网络"))?;
+    let data =
+        crate::net::query("https://api.github.com/repos/PoseidonLi0514/TaskbarLyricsPlus/releases")
+            .ok_or_else(|| io::Error::other("检查失败，请检查网络"))?;
     Ok(select(
         data.as_array()
             .ok_or_else(|| io::Error::other("发布信息无效"))?,

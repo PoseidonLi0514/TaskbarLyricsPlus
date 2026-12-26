@@ -152,8 +152,7 @@ impl Lyrics {
         self.song_position = ms % total;
     }
     pub fn animating(&self) -> bool {
-        let lyrics_moving =
-            (self.slot == Slot::Lyrics || self.slot_moving) && self.motion.moving();
+        let lyrics_moving = (self.slot == Slot::Lyrics || self.slot_moving) && self.motion.moving();
         lyrics_moving || self.slot_moving || self.weather_hover_moving
     }
     pub fn is_weather(&self) -> bool {
@@ -619,12 +618,9 @@ impl Lyrics {
         } else if self.info_space <= 0. && layers.info > 0. {
             let had_controls = layers.slide > 0.5;
             let frozen_art_w = if had_controls { strip_full } else { 0. };
-            self.info_space = (layers.width
-                - cover
-                - frozen_art_w
-                - end
-                - if had_controls { 0. } else { inset })
-            .max(1.);
+            self.info_space =
+                (layers.width - cover - frozen_art_w - end - if had_controls { 0. } else { inset })
+                    .max(1.);
         }
         if hover_active && slot_alpha > 0.005 {
             if !self.info_active
@@ -642,9 +638,9 @@ impl Lyrics {
             self.info_controls = controls;
             let title_over = title_w > self.info_space;
             let artist_over = !self.artist.is_empty() && artist_w > self.info_space;
-            let info_age =
-                (self.motion.now.saturating_sub(self.info_start) as f32 - INFO_TICKER_DELAY)
-                    .max(0.);
+            let info_age = (self.motion.now.saturating_sub(self.info_start) as f32
+                - INFO_TICKER_DELAY)
+                .max(0.);
             self.info_pan = if title_over {
                 ticker(info_age, title_w, INFO_TICKER_GAP)
             } else {
@@ -1524,12 +1520,7 @@ impl App for Lyrics {
         if pill_mask > 0.005 && pill_w > 4. {
             let pill_x = (width - pill_w) * self.dock();
             f.rounded(
-                Rect::new(
-                    pill_x + 2.,
-                    4.,
-                    (pill_w - 4.).max(0.),
-                    (r.h - 8.).max(0.),
-                ),
+                Rect::new(pill_x + 2., 4., (pill_w - 4.).max(0.), (r.h - 8.).max(0.)),
                 6.,
                 self.overlay(0x17, 0x14, pill_mask),
             );

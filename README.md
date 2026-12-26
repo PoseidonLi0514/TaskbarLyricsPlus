@@ -1,6 +1,6 @@
-# 任务栏歌词 · TaskbarLyrics
+# 任务栏歌词 · TaskbarLyricsPlus
 
-[![build](https://github.com/ChissaQAQ/TaskbarLyrics/actions/workflows/build.yml/badge.svg)](https://github.com/ChissaQAQ/TaskbarLyrics/actions/workflows/build.yml)
+[![build](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/actions/workflows/build.yml/badge.svg)](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 在 Windows 任务栏的空白处看歌词。鼠标移入就能查看封面、暂停或切歌，移开后继续显示逐字歌词。也可以切换成置顶浮窗。
@@ -11,11 +11,11 @@
 
 **TaskbarLyrics 2.0.0 正式版** 面向 Windows 11 x64，采用 Rust 和 CPUI，运行无需安装 .NET。
 
-[下载 Windows x64 ZIP](https://github.com/ChissaQAQ/TaskbarLyrics/releases/latest/download/TaskbarLyrics-win-x64.zip) · [单文件 EXE](https://github.com/ChissaQAQ/TaskbarLyrics/releases/latest/download/TaskbarLyrics.exe) · [发布页](https://github.com/ChissaQAQ/TaskbarLyrics/releases/latest) · [更新日志](CHANGELOG.md)
+[下载 Windows x64 ZIP](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics-win-x64.zip) · [单文件 EXE](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics.exe) · [发布页](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest) · [更新日志](CHANGELOG.md)
 
 - **首次使用**请将 ZIP 解压到可写目录，运行 `TaskbarLyrics.exe`。程序未签名，可用 `Get-FileHash "TaskbarLyrics.exe"` 对照同一发布页的 `SHA256SUMS.txt`。
 - **从 1.0.32 或 2.0 RC1 升级**可在设置里检查更新。手动更新时，先退出歌词条并关闭设置、统计窗口，再替换原目录中的同名 EXE。
-- **旧数据**会在 2.0 首次启动时导入。用过 RC1 的用户会继续使用已有的 2.0 配置和听歌记录。若要回退，可从[历史版本](https://github.com/ChissaQAQ/TaskbarLyrics/releases)下载旧程序。2.0 新增的数据不会自动写回 1.x。
+- **旧数据**会在 2.0 首次启动时导入。用过 RC1 的用户会继续使用已有的 2.0 配置和听歌记录。若要回退，可从[历史版本](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases)下载旧程序。2.0 新增的数据不会自动写回 1.x。
 
 ## 第一次使用
 
@@ -77,8 +77,8 @@ python -B "bench/migration.py"
 python -B "bench/motion.py"
 ```
 
-打包脚本为 EXE 嵌入图标、版本信息和 Windows 清单。可分发的程序、ZIP 和校验文件在 `publish/v2/` 下。GitHub Actions 只生成构建产物，发布由维护者单独操作。
+打包脚本为 EXE 嵌入图标、版本信息和 Windows 清单。可分发的程序、ZIP 和校验文件在 `publish/v2/` 下。推送 `v2.*` 标签时，GitHub Actions 会自动构建校验并发布到 GitHub Releases。
 
-遇到问题请[提交 Issue](https://github.com/ChissaQAQ/TaskbarLyrics/issues)，附上应用版本、Windows 版本、播放器、显示缩放和复现步骤。日志和截图请先隐去个人信息。
+遇到问题请[提交 Issue](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/issues)，附上应用版本、Windows 版本、播放器、显示缩放和复现步骤。日志和截图请先隐去个人信息。
 
 项目使用 [MIT 许可证](LICENSE)。UI 基于 [CPUI](https://github.com/DEEIX-AI/cpui)，附[许可文本](licenses/cpui/LICENSE)和[声明](licenses/cpui/NOTICE)。

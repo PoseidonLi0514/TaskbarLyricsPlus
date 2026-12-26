@@ -33,7 +33,7 @@ fn request_outcome(
     };
     let update = method == "GET"
         && host == "github.com"
-        && path.starts_with("ChissaQAQ/TaskbarLyrics/releases/download/")
+        && path.starts_with("PoseidonLi0514/TaskbarLyricsPlus/releases/download/")
         && path.ends_with("/TaskbarLyrics.exe");
     let referer = match host {
         "github.com" if update => "",
