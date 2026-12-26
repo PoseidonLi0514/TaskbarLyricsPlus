@@ -59,6 +59,32 @@ pub struct Display {
     pub hold: f32,
 }
 impl Display {
+    pub fn initialized(&self) -> bool {
+        self.mode.is_some()
+    }
+    pub fn snap(
+        &mut self,
+        now: u64,
+        hover: bool,
+        info: bool,
+        buttons: bool,
+        width: f32,
+    ) -> Layers {
+        let goal = Layers {
+            mask: hover as u8 as f32,
+            slide: buttons as u8 as f32,
+            info: info as u8 as f32,
+            lyrics: (!info) as u8 as f32,
+            width,
+        };
+        self.current = goal;
+        self.from = goal;
+        self.mode = Some((hover, info, buttons));
+        self.start = now;
+        self.moving = false;
+        self.hold = 0.;
+        goal
+    }
     pub fn update(
         &mut self,
         now: u64,
@@ -85,7 +111,7 @@ impl Display {
             self.moving = true;
         }
         self.mode = mode;
-        let t = (now - self.start) as f32 / HOVER;
+        let t = now.saturating_sub(self.start) as f32 / HOVER;
         if !self.moving || t >= 1. {
             self.moving = false;
             self.hold = 0.;

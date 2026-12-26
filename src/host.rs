@@ -529,6 +529,116 @@ pub fn check() {
         sum_y / sum_a
     };
     assert!(mean_y(false) > mean_y(true) + 10.);
+    // 验证悬停滚轮切换 音乐 <-> 天气：双向均保持悬停态与底色连续，不闪现纯歌词、落地后无二次跳变。
+    let make_hover_slot = |fixed_width: bool, show_controls: bool| {
+        let mut cfg = default_cfg.clone();
+        cfg.fixed_width = fixed_width;
+        cfg.show_controls = show_controls;
+        cfg.show_cover = false;
+        let mut w = Surface::configured(328, 48, 1., cfg);
+        w.app.title = "晴天".into();
+        w.app.artist = "周杰伦".into();
+        w.app.song_duration = 200_000;
+        w.app.song_position = 100_000;
+        w.app.set("晚风穿过长街灯火", "", 0, vec![]);
+        w.app.weather = Some(weather::fixture_snapshot());
+        w.app.weather_status = weather::WeatherStatus::Ready;
+        w
+    };
+    let pill_alpha = |surf: &Surface| surf.pixels()[6 * 328 + 4] >> 24;
+    let mut hs = make_hover_slot(true, true);
+    let mut hs_no_ctrl = make_hover_slot(true, false);
+    hs.app.hover = true;
+    hs_no_ctrl.app.hover = true;
+    hs.draw_at(0);
+    hs_no_ctrl.draw_at(0);
+    let steady_pill_a = pill_alpha(&hs);
+    assert!(steady_pill_a > 0 && hs.app.buttons.is_some() && !hs.app.animating());
+    // 音乐(悬停) -> 天气：滑出期间按钮仍在绘制（与无按钮版像素不同）、底色不断层、不响应点击。
+    assert!(hs.app.switch_slot(Slot::Weather, 1.));
+    assert!(hs_no_ctrl.app.switch_slot(Slot::Weather, 1.));
+    hs.draw_at(160);
+    hs_no_ctrl.draw_at(160);
+    assert!(hs.app.animating() && hs.app.buttons.is_none() && hs.app.progress_rail.is_none());
+    assert_eq!(pill_alpha(&hs), steady_pill_a);
+    assert_ne!(hs.pixels(), hs_no_ctrl.pixels());
+    hs.draw_at(400);
+    hs_no_ctrl.draw_at(400);
+    assert!(hs.app.is_weather() && !hs.app.animating());
+    assert_eq!(pill_alpha(&hs), steady_pill_a);
+    // 天气(悬停) -> 音乐：直接滚入按钮+歌名（与无按钮版像素不同）、底色不断层、落地即静止无二次跳变。
+    assert!(hs.app.switch_slot(Slot::Lyrics, 1.));
+    assert!(hs_no_ctrl.app.switch_slot(Slot::Lyrics, 1.));
+    hs.draw_at(560);
+    hs_no_ctrl.draw_at(560);
+    assert!(hs.app.animating() && hs.app.buttons.is_none() && hs.app.progress_rail.is_none());
+    assert_eq!(pill_alpha(&hs), steady_pill_a);
+    assert_ne!(hs.pixels(), hs_no_ctrl.pixels());
+    hs.draw_at(800);
+    assert!(!hs.app.is_weather() && !hs.app.animating());
+    assert!(hs.app.buttons.is_some() && hs.app.progress_rail.is_some());
+    assert_eq!(pill_alpha(&hs), steady_pill_a);
+    let landed = hs.pixels().to_vec();
+    hs.draw_at(1100);
+    assert!(!hs.app.animating());
+    assert_eq!(landed, hs.pixels());
+    // 非悬停切回音乐（如自动轮播）：即使上次离开前曾悬停，切回时也直接滚入纯歌词、无悬停底色。
+    assert!(hs.app.switch_slot(Slot::Weather, 1.));
+    hs.draw_at(1500);
+    hs.app.hover = false;
+    hs.draw_at(1550);
+    hs.draw_at(1750);
+    assert_eq!(pill_alpha(&hs), 0);
+    assert!(hs.app.switch_slot(Slot::Lyrics, 1.));
+    hs.draw_at(1910);
+    assert_eq!(pill_alpha(&hs), 0);
+    hs.draw_at(2150);
+    assert!(!hs.app.is_weather() && !hs.app.animating() && hs.app.buttons.is_none());
+    assert_eq!(pill_alpha(&hs), 0);
+    // 自适应宽度模式下悬停切回音乐：宽度与画面在落地时直接对齐，无二次伸缩跳变。
+    let mut adapt_slot = make_hover_slot(false, true);
+    adapt_slot.app.set("短句", "", 0, vec![]);
+    adapt_slot.app.hover = true;
+    adapt_slot.draw_at(0);
+    assert!(adapt_slot.app.switch_slot(Slot::Weather, 1.));
+    adapt_slot.draw_at(400);
+    assert!(adapt_slot.app.switch_slot(Slot::Lyrics, 1.));
+    adapt_slot.draw_at(560);
+    adapt_slot.draw_at(800);
+    assert!(!adapt_slot.app.animating());
+    let adapt_w = adapt_slot.app.visible;
+    let adapt_landed = adapt_slot.pixels().to_vec();
+    adapt_slot.draw_at(1100);
+    assert!((adapt_slot.app.visible - adapt_w).abs() < 0.01);
+    assert_eq!(adapt_landed, adapt_slot.pixels());
+    // 歌名滚动中或悬停动画中途切去天气：到达天气后不应因残留歌词动画状态而继续空转。
+    let mut busy_leave = make_hover_slot(true, true);
+    busy_leave.app.title = "晚风穿过长街灯火慢慢亮起来沿着星光走向下一个站台".into();
+    busy_leave.draw_at(0);
+    busy_leave.app.hover = true;
+    busy_leave.draw_at(80);
+    assert!(busy_leave.app.animating());
+    assert!(busy_leave.app.switch_slot(Slot::Weather, 1.));
+    busy_leave.draw_at(480);
+    assert!(busy_leave.app.is_weather() && !busy_leave.app.animating());
+    // 静止悬停超过 320ms 后切换槽位：使用当前时钟启动动画，不会因 motion.now 过期而直接跳完。
+    let mut idle_switch = make_hover_slot(true, true);
+    idle_switch.app.hover = true;
+    idle_switch.draw_at(0);
+    assert!(idle_switch.app.switch_slot_at(Slot::Weather, -1., 1000));
+    idle_switch.draw_at(1000);
+    assert!(idle_switch.app.animating());
+    idle_switch.draw_at(1160);
+    assert!(idle_switch.app.animating());
+    idle_switch.draw_at(1320);
+    assert!(idle_switch.app.is_weather() && !idle_switch.app.animating());
+    assert!(idle_switch.app.switch_slot_at(Slot::Lyrics, -1., 2300));
+    idle_switch.draw_at(2300);
+    assert!(idle_switch.app.animating());
+    idle_switch.draw_at(2460);
+    assert!(idle_switch.app.animating());
+    idle_switch.draw_at(2620);
+    assert!(!idle_switch.app.is_weather() && !idle_switch.app.animating());
     assert_eq!(
         desktop::gap(1200, vec![(0, 100), (450, 750), (1100, 1200)], true),
         Some((756, 1094))
@@ -751,6 +861,7 @@ fn session(
         let mut renewals = 0;
         let mut space = if auto { None } else { Some((x, x + cx)) };
         let mut surface = Surface::configured(cx as _, cy as _, scale, cfg.clone());
+        let surface_clock = surface.clock();
         let mut listener =
             (!demo).then(|| Listener::new(cfg.clone(), probe || preview, std::mem::take(resume)));
         let mut weather_svc = (cfg.weather_enabled && !transient && !preview)
@@ -817,6 +928,7 @@ fn session(
                 restart = !transient;
                 break;
             }
+            surface.sync_clock();
             let v = &mut surface.app;
             let mut dirty = frames == 0;
             if Instant::now() >= next_check {
@@ -1173,7 +1285,8 @@ fn session(
                                 Slot::Weather
                             };
                             let dir = wheel_switch_dir(delta, cfg.weather_wheel_invert);
-                            if v.switch_slot(next, dir) {
+                            let now_ms = surface_clock.elapsed().as_millis() as u64;
+                            if v.switch_slot_at(next, dir, now_ms) {
                                 card = None;
                                 weather_card = None;
                                 slot_elapsed = Duration::ZERO;
@@ -1497,14 +1610,15 @@ fn session(
                     || card.is_some()
                     || weather_card.is_some()
                     || popup.is_some();
+                let slot_now = surface_clock.elapsed().as_millis() as u64;
                 if !had_media && has_media && v.is_weather() && !manual_slot_hold {
-                    if v.switch_slot(Slot::Lyrics, 1.) {
+                    if v.switch_slot_at(Slot::Lyrics, 1., slot_now) {
                         slot_elapsed = Duration::ZERO;
                         dirty = true;
                     }
                 } else if !busy {
                     if !has_media && v.weather.is_some() && !manual_slot_hold {
-                        if !v.is_weather() && v.switch_slot(Slot::Weather, 1.) {
+                        if !v.is_weather() && v.switch_slot_at(Slot::Weather, 1., slot_now) {
                             slot_elapsed = Duration::ZERO;
                             dirty = true;
                         }
@@ -1518,7 +1632,7 @@ fn session(
                             };
                             if has_media
                                 && slot_elapsed >= Duration::from_secs(dwell)
-                                && v.switch_slot(Slot::Lyrics, 1.)
+                                && v.switch_slot_at(Slot::Lyrics, 1., slot_now)
                             {
                                 slot_elapsed = Duration::ZERO;
                                 manual_slot_hold = false;
@@ -1526,7 +1640,7 @@ fn session(
                             }
                         } else if slot_elapsed
                             >= Duration::from_secs(cfg.weather_interval_sec as u64)
-                            && v.switch_slot(Slot::Weather, 1.)
+                            && v.switch_slot_at(Slot::Weather, 1., slot_now)
                         {
                             slot_elapsed = Duration::ZERO;
                             manual_slot_hold = false;

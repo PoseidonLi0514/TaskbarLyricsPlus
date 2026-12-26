@@ -21,6 +21,46 @@ pub enum Slot {
     Weather,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayerMode {
+    Steady,
+    Entering,
+    Leaving,
+}
+
+struct LyricsLayout {
+    size: f32,
+    small: f32,
+    font: Font,
+    tw: f32,
+    sw: f32,
+    title_w: f32,
+    artist_w: f32,
+    align: f32,
+    right: bool,
+    cover: f32,
+    inset: f32,
+    end: f32,
+    line_inset: f32,
+    btn_count: usize,
+    btn_w: f32,
+    strip_full: f32,
+    controls: bool,
+    art_w: f32,
+    line_w: f32,
+    info_w: f32,
+    info: bool,
+    target: f32,
+}
+
+impl LyricsLayout {
+    fn steady_width(&self, hover_active: bool, max_r_w: f32) -> f32 {
+        self.target
+            .max(if hover_active { self.line_w } else { 0. })
+            .min(max_r_w)
+    }
+}
+
 #[derive(Default)]
 pub struct Lyrics {
     pub cover: Option<Vec<u8>>,
@@ -68,6 +108,11 @@ pub struct Lyrics {
     slot_dir: f32,
     slot_moving: bool,
     slot_from_width: f32,
+    slot_from_mask: f32,
+    slot_from_pill_w: f32,
+    slot_snap_display: bool,
+    last_pill_mask: f32,
+    last_pill_w: f32,
     weather_hover_mask: f32,
     weather_hover_from: f32,
     weather_hover_start: u64,
@@ -107,21 +152,46 @@ impl Lyrics {
         self.song_position = ms % total;
     }
     pub fn animating(&self) -> bool {
-        self.motion.moving() || self.slot_moving || self.weather_hover_moving
+        let lyrics_moving =
+            (self.slot == Slot::Lyrics || self.slot_moving) && self.motion.moving();
+        lyrics_moving || self.slot_moving || self.weather_hover_moving
     }
     pub fn is_weather(&self) -> bool {
         self.slot == Slot::Weather
     }
     pub fn switch_slot(&mut self, next: Slot, dir: f32) -> bool {
+        self.switch_slot_at(next, dir, self.motion.now)
+    }
+    pub fn switch_slot_at(&mut self, next: Slot, dir: f32, now: u64) -> bool {
         if self.slot == next {
             return false;
         }
+        self.motion.now = now;
+        let prev_pill = self.last_pill_mask;
+        let prev_pill_w = if self.last_pill_w > 1. {
+            self.last_pill_w
+        } else {
+            self.visible
+        };
         self.slot_from = self.slot;
         self.slot = next;
-        self.slot_start = self.motion.now;
+        self.slot_start = now;
         self.slot_dir = if dir >= 0. { 1. } else { -1. };
         self.slot_from_width = self.visible;
+        self.slot_from_mask = prev_pill;
+        self.slot_from_pill_w = prev_pill_w;
         self.slot_moving = true;
+        if next == Slot::Weather {
+            // 承接离开音乐槽位时的悬停底色，鼠标悬停切换时不闪烁。
+            self.weather_hover_mask = prev_pill;
+            self.weather_hover_from = prev_pill;
+            self.weather_hover_start = now;
+            self.weather_hover_prev = self.hover;
+            self.weather_hover_moving = (prev_pill - self.hover as u8 as f32).abs() > 0.001;
+        } else {
+            self.weather_hover_moving = false;
+            self.slot_snap_display = true;
+        }
         true
     }
     fn weather_content(&self) -> (String, String, String, u8, bool) {
@@ -286,16 +356,7 @@ impl Lyrics {
             }
         });
     }
-    fn paint_lyrics_layer(
-        &mut self,
-        f: &mut Frame<'_>,
-        r: Rect,
-        forced_width: Option<f32>,
-        dy: f32,
-        slot_alpha: f32,
-        interactive: bool,
-    ) {
-        let (t, age, follow) = self.motion.tick();
+    fn lyrics_layout(&self, f: &mut Frame<'_>, r: Rect, hover_active: bool) -> LyricsLayout {
         let size = self.cfg.font_size as f32 * 4. / 3.;
         let small = (size - 16. / 3.).max(28. / 3.);
         let font = self.main_font(size);
@@ -316,7 +377,6 @@ impl Lyrics {
         } else {
             (cover + (((tw.max(sw) + margin) / 8.).ceil() * 8.).max(80.)).min(max_w)
         };
-        let hover_active = interactive && self.hover;
         let info = hover_active || self.info_mode;
         let title_w = f.measure(font, &self.title);
         let artist_w = f.measure(Font::ui(small), &self.artist);
@@ -348,10 +408,114 @@ impl Lyrics {
             (label + cover + art_w).min(max_w)
         };
         let target = if info { info_w } else { line_w };
-        let layers =
-            self.motion
-                .display
-                .update(self.motion.now, hover_active, info, controls, target);
+        LyricsLayout {
+            size,
+            small,
+            font,
+            tw,
+            sw,
+            title_w,
+            artist_w,
+            align,
+            right,
+            cover,
+            inset,
+            end,
+            line_inset,
+            btn_count,
+            btn_w,
+            strip_full,
+            controls,
+            art_w,
+            line_w,
+            info_w,
+            info,
+            target,
+        }
+    }
+    fn prepare_lyrics_layer(
+        &mut self,
+        f: &mut Frame<'_>,
+        r: Rect,
+        mode: LayerMode,
+    ) -> (LyricsLayout, Layers) {
+        let hover_active = self.hover;
+        let layout = self.lyrics_layout(f, r, hover_active);
+        let layers = match mode {
+            LayerMode::Leaving => {
+                if self.motion.display.initialized() {
+                    self.motion.display.current
+                } else {
+                    self.motion.display.snap(
+                        self.motion.now,
+                        hover_active,
+                        layout.info,
+                        layout.controls,
+                        layout.target,
+                    )
+                }
+            }
+            LayerMode::Steady | LayerMode::Entering => {
+                if self.slot_snap_display {
+                    self.slot_snap_display = false;
+                    self.motion.display.snap(
+                        self.motion.now,
+                        hover_active,
+                        layout.info,
+                        layout.controls,
+                        layout.target,
+                    )
+                } else {
+                    self.motion.display.update(
+                        self.motion.now,
+                        hover_active,
+                        layout.info,
+                        layout.controls,
+                        layout.target,
+                    )
+                }
+            }
+        };
+        (layout, layers)
+    }
+    fn paint_lyrics_layer(
+        &mut self,
+        f: &mut Frame<'_>,
+        r: Rect,
+        layout: LyricsLayout,
+        layers: Layers,
+        forced_width: Option<f32>,
+        dy: f32,
+        slot_alpha: f32,
+        mode: LayerMode,
+    ) {
+        let (t, age, follow) = self.motion.tick();
+        let LyricsLayout {
+            size,
+            small,
+            font,
+            tw,
+            sw,
+            title_w,
+            artist_w,
+            align,
+            right,
+            cover,
+            inset,
+            end,
+            line_inset,
+            btn_count,
+            btn_w,
+            strip_full,
+            controls,
+            art_w,
+            line_w,
+            info_w,
+            info,
+            target,
+        } = layout;
+        let interactive = mode == LayerMode::Steady;
+        let hover_active = mode != LayerMode::Leaving && self.hover;
         let hold = self.motion.old.as_ref().map_or(0., |v| v.pose.width);
         let width = forced_width.unwrap_or_else(|| {
             target
@@ -374,12 +538,16 @@ impl Lyrics {
                 Color::hex(0x222226).alpha(179. / 255.),
             );
         }
-        if layers.mask * slot_alpha > 0. {
-            f.rounded(
-                Rect::new(mask.x + 2., 4., mask.w - 4., mask.h - 8.),
-                6.,
-                self.overlay(0x17, 0x14, layers.mask * slot_alpha),
-            );
+        if mode == LayerMode::Steady {
+            self.last_pill_mask = layers.mask;
+            self.last_pill_w = mask_w;
+            if layers.mask * slot_alpha > 0. {
+                f.rounded(
+                    Rect::new(mask.x + 2., 4., mask.w - 4., mask.h - 8.),
+                    6.,
+                    self.overlay(0x17, 0x14, layers.mask * slot_alpha),
+                );
+            }
         }
         // 右对齐时把封面固定在文字这一端，短句也不与封面分离。
         // 展开方向随之反转，播放按钮的排列与点击顺序不变。
@@ -443,9 +611,20 @@ impl Lyrics {
             ((r.h - block_h(false)) * 0.5).round() + line_h + 3. + sub_h * 0.5 + small * 0.29 + dy;
         self.motion.scrolling = false;
         // 宽度只在进场时确定。动画期间整体平移，不让字形随遮罩重排。
-        if info {
-            self.info_space =
-                (info_w - cover - art_w - end - if controls { 0. } else { inset }).max(1.)
+        if mode != LayerMode::Leaving {
+            if info {
+                self.info_space =
+                    (info_w - cover - art_w - end - if controls { 0. } else { inset }).max(1.)
+            }
+        } else if self.info_space <= 0. && layers.info > 0. {
+            let had_controls = layers.slide > 0.5;
+            let frozen_art_w = if had_controls { strip_full } else { 0. };
+            self.info_space = (layers.width
+                - cover
+                - frozen_art_w
+                - end
+                - if had_controls { 0. } else { inset })
+            .max(1.);
         }
         if hover_active && slot_alpha > 0.005 {
             if !self.info_active
@@ -487,7 +666,11 @@ impl Lyrics {
                 edge + text_shift
             };
             let slot = Rect::new(slot_x, 0., self.info_space, r.h);
-            let scroll_info = hover_active || !self.info_mode;
+            let scroll_info = if mode == LayerMode::Leaving {
+                layers.mask > 0.01 || !self.info_mode
+            } else {
+                hover_active || !self.info_mode
+            };
             f.within(outer_clip, |f| {
                 if scroll_info {
                     Self::scroll_label(
@@ -538,24 +721,32 @@ impl Lyrics {
                 }
             });
         }
-        if reveal * slot_alpha > 0. && dy.abs() < 0.01 {
+        if reveal * slot_alpha > 0.005 {
             let strip_x = if right {
                 buttons_x + btn_w - reveal
             } else {
                 buttons_x
             };
-            let strip = Rect::new(strip_x, 0., reveal, r.h);
-            f.within(strip, |f| {
-                self.controls(f, r, buttons_x, layers.slide * slot_alpha)
-            });
+            let clip_x0 = strip_x.max(outer_clip.x);
+            let clip_x1 = (strip_x + reveal).min(outer_clip.right());
+            if clip_x1 > clip_x0 {
+                let strip = Rect::new(clip_x0, 0., clip_x1 - clip_x0, r.h);
+                f.within(strip, |f| {
+                    self.controls(
+                        f,
+                        r,
+                        strip,
+                        buttons_x,
+                        dy,
+                        layers.slide * slot_alpha,
+                        interactive,
+                    )
+                });
+            }
         }
         if layers.lyrics <= 0. || slot_alpha <= 0.005 {
             self.motion.pose = Pose::default();
-            if interactive && slot_alpha >= 0.999 {
-                self.progress_bar(f, r, mask, colors);
-            } else {
-                self.progress_rail = None;
-            }
+            self.progress_bar(f, r, mask, outer_clip, colors, dy, slot_alpha, interactive);
             return;
         }
         let sung = self.sung(f, font);
@@ -709,11 +900,7 @@ impl Lyrics {
             colors,
             layers.lyrics * slot_alpha,
         );
-        if interactive && slot_alpha >= 0.999 {
-            self.progress_bar(f, r, mask, colors);
-        } else {
-            self.progress_rail = None;
-        }
+        self.progress_bar(f, r, mask, outer_clip, colors, dy, slot_alpha, interactive);
     }
     fn align(&self) -> f32 {
         if self.cfg.text_align == "right" {
@@ -779,7 +966,16 @@ impl Lyrics {
         };
         Color::hex(rgb).alpha(a as f32 / 255. * opacity)
     }
-    fn controls(&self, f: &mut Frame, r: Rect, x: f32, amount: f32) {
+    fn controls(
+        &self,
+        f: &mut Frame,
+        r: Rect,
+        clip: Rect,
+        x: f32,
+        dy: f32,
+        amount: f32,
+        interactive: bool,
+    ) {
         let color = Color::hex(if self.light_surface() {
             0x1a1a1a
         } else {
@@ -796,7 +992,7 @@ impl Lyrics {
         // MDL2 的图标占一个方格，基线取整时保持上下对称。
         let size = (14.67 * f.scale() * 0.5).round() * 2. / f.scale();
         let font = Font::mono(size);
-        let cy = r.h * 0.5;
+        let cy = r.h * 0.5 + dy;
         let play = if self.paused {
             ("\u{e768}", 0.67, color)
         } else {
@@ -816,7 +1012,7 @@ impl Lyrics {
         items.push(("\u{e893}", 0.5, color));
         for (i, (glyph, optical, ink)) in items.into_iter().enumerate() {
             let cx = x + 26. * (i as f32 + 0.5);
-            if self.button == Some(i) {
+            if interactive && self.button == Some(i) {
                 let side = (r.h - 8.).clamp(0., 24.);
                 f.rounded(
                     Rect::new(cx - side * 0.5, cy - side * 0.5, side, side),
@@ -825,7 +1021,7 @@ impl Lyrics {
                 )
             }
             let gx = cx - f.measure(font, glyph) * 0.5 + optical;
-            f.text(font, (gx, cy + size * 0.5), glyph, ink, r);
+            f.text(font, (gx, cy + size * 0.5), glyph, ink, clip);
         }
     }
     fn cover_zone(&self, f: &mut Frame, mask: Rect) {
@@ -1059,9 +1255,24 @@ impl Lyrics {
             (track, colors.0.alpha(fill_alpha), colors.0.alpha(0.32))
         }
     }
-    fn progress_bar(&mut self, f: &mut Frame, r: Rect, mask: Rect, colors: (Color, Color)) {
+    fn progress_bar(
+        &mut self,
+        f: &mut Frame,
+        r: Rect,
+        mask: Rect,
+        outer_clip: Rect,
+        colors: (Color, Color),
+        dy: f32,
+        alpha: f32,
+        interactive: bool,
+    ) {
         self.progress_rail = None;
-        if !self.cfg.show_progress || self.song_duration == 0 || mask.w < 48. || r.h < 24. {
+        if alpha <= 0.005
+            || !self.cfg.show_progress
+            || self.song_duration == 0
+            || mask.w < 48.
+            || r.h < 24.
+        {
             return;
         }
         let pad = if self.panel { 8. } else { 6. };
@@ -1069,52 +1280,70 @@ impl Lyrics {
         if bar_w < 24. {
             return;
         }
-        let hovered = self.progress_hover.is_some();
+        let hovered = interactive && self.progress_hover.is_some();
         let bar_h = if hovered { 3. } else { 2. };
         let bar_x = mask.x + pad;
-        let bar_y = if self.panel {
+        let bar_y = (if self.panel {
             r.h - bar_h - 2.
         } else {
             r.h - bar_h - 1.5
-        };
+        }) + dy;
         let radius = bar_h * 0.5;
         let track = Rect::new(bar_x, bar_y, bar_w, bar_h);
-        self.progress_rail = Some(track);
+        if interactive {
+            self.progress_rail = Some(track);
+        }
+        let scale_a = |c: Color| Color {
+            a: c.a * alpha,
+            ..c
+        };
         let (track_color, fill_color, preview_color) = self.progress_colors(colors, hovered);
-        // 轨道底色：明暗任务栏自适应或按用户配置显示。
-        f.rounded(track, radius, track_color);
-        if let Some(hr) = self.progress_hover {
-            let hw = (bar_w * hr.clamp(0., 1.)).clamp(0., bar_w);
-            if hw >= 0.5 {
+        let (track_color, fill_color, preview_color) = (
+            scale_a(track_color),
+            scale_a(fill_color),
+            scale_a(preview_color),
+        );
+        let draw = |f: &mut Frame| {
+            // 轨道底色：明暗任务栏自适应或按用户配置显示。
+            f.rounded(track, radius, track_color);
+            if interactive && let Some(hr) = self.progress_hover {
+                let hw = (bar_w * hr.clamp(0., 1.)).clamp(0., bar_w);
+                if hw >= 0.5 {
+                    f.rounded(
+                        Rect::new(bar_x, bar_y, hw, bar_h),
+                        radius.min(hw * 0.5),
+                        preview_color,
+                    );
+                }
+            }
+            let ratio = (self.song_position as f32 / self.song_duration as f32).clamp(0., 1.);
+            let fill_w = (bar_w * ratio).clamp(0., bar_w);
+            if fill_w >= 0.5 {
                 f.rounded(
-                    Rect::new(bar_x, bar_y, hw, bar_h),
-                    radius.min(hw * 0.5),
-                    preview_color,
+                    Rect::new(bar_x, bar_y, fill_w, bar_h),
+                    radius.min(fill_w * 0.5),
+                    fill_color,
                 );
             }
-        }
-        let ratio = (self.song_position as f32 / self.song_duration as f32).clamp(0., 1.);
-        let fill_w = (bar_w * ratio).clamp(0., bar_w);
-        if fill_w >= 0.5 {
-            f.rounded(
-                Rect::new(bar_x, bar_y, fill_w, bar_h),
-                radius.min(fill_w * 0.5),
-                fill_color,
-            );
-        }
-        if let Some(hr) = self.progress_hover {
-            let dot = bar_h + 2.;
-            let cx = bar_x + bar_w * hr.clamp(0., 1.);
-            f.rounded(
-                Rect::new(
-                    (cx - dot * 0.5).clamp(bar_x, bar_x + bar_w - dot),
-                    bar_y + (bar_h - dot) * 0.5,
-                    dot,
-                    dot,
-                ),
-                dot * 0.5,
-                fill_color,
-            );
+            if interactive && let Some(hr) = self.progress_hover {
+                let dot = bar_h + 2.;
+                let cx = bar_x + bar_w * hr.clamp(0., 1.);
+                f.rounded(
+                    Rect::new(
+                        (cx - dot * 0.5).clamp(bar_x, bar_x + bar_w - dot),
+                        bar_y + (bar_h - dot) * 0.5,
+                        dot,
+                        dot,
+                    ),
+                    dot * 0.5,
+                    fill_color,
+                );
+            }
+        };
+        if dy.abs() < 0.01 && interactive {
+            draw(f);
+        } else {
+            f.within(outer_clip, draw);
         }
     }
     fn sung(&mut self, f: &mut Frame, font: Font) -> f32 {
@@ -1150,30 +1379,35 @@ impl App for Lyrics {
         if self.limit > 0. {
             r.w = r.w.min(self.limit)
         }
-        // 天气槽位悬停底色平滑淡入淡出。
-        let weather_hover_goal = (self.slot == Slot::Weather && self.hover) as u8 as f32;
-        if self.weather_hover_prev != (self.slot == Slot::Weather && self.hover) {
-            self.weather_hover_prev = self.slot == Slot::Weather && self.hover;
-            self.weather_hover_from = self.weather_hover_mask;
-            self.weather_hover_start = self.motion.now;
-            self.weather_hover_moving = true;
-        }
-        if self.weather_hover_moving {
-            let wt = ((self.motion.now.saturating_sub(self.weather_hover_start)) as f32 / 180.)
-                .clamp(0., 1.);
-            if wt >= 1. {
-                self.weather_hover_mask = weather_hover_goal;
-                self.weather_hover_moving = false;
+        // 天气槽位悬停底色平滑淡入淡出；切回音乐槽位后停止后台空转。
+        if self.slot == Slot::Weather {
+            let weather_hover_goal = self.hover as u8 as f32;
+            if self.weather_hover_prev != self.hover {
+                self.weather_hover_prev = self.hover;
+                self.weather_hover_from = self.weather_hover_mask;
+                self.weather_hover_start = self.motion.now;
+                self.weather_hover_moving = true;
+            }
+            if self.weather_hover_moving {
+                let wt = ((self.motion.now.saturating_sub(self.weather_hover_start)) as f32 / 180.)
+                    .clamp(0., 1.);
+                if wt >= 1. {
+                    self.weather_hover_mask = weather_hover_goal;
+                    self.weather_hover_moving = false;
+                } else {
+                    self.weather_hover_mask =
+                        mix(self.weather_hover_from, weather_hover_goal, sine(wt));
+                }
             } else {
-                self.weather_hover_mask =
-                    mix(self.weather_hover_from, weather_hover_goal, sine(wt));
+                self.weather_hover_mask = weather_hover_goal;
             }
         } else {
-            self.weather_hover_mask = weather_hover_goal;
+            self.weather_hover_moving = false;
         }
 
         if !self.slot_moving && self.slot == Slot::Lyrics {
-            self.paint_lyrics_layer(f, r, None, 0., 1., true);
+            let (layout, layers) = self.prepare_lyrics_layer(f, r, LayerMode::Steady);
+            self.paint_lyrics_layer(f, r, layout, layers, None, 0., 1., LayerMode::Steady);
             return;
         }
 
@@ -1184,6 +1418,8 @@ impl App for Lyrics {
             self.buttons = None;
             self.progress_rail = None;
             self.visible = weather_w;
+            self.last_pill_mask = self.weather_hover_mask;
+            self.last_pill_w = weather_w;
             if self.panel {
                 f.rounded(
                     Rect::new(1., 1., weather_w - 2., r.h - 2.),
@@ -1210,11 +1446,14 @@ impl App for Lyrics {
         if t >= 1. {
             self.slot_moving = false;
             if self.slot == Slot::Lyrics {
-                self.paint_lyrics_layer(f, r, None, 0., 1., true);
+                let (layout, layers) = self.prepare_lyrics_layer(f, r, LayerMode::Steady);
+                self.paint_lyrics_layer(f, r, layout, layers, None, 0., 1., LayerMode::Steady);
             } else {
                 self.buttons = None;
                 self.progress_rail = None;
                 self.visible = weather_w;
+                self.last_pill_mask = self.weather_hover_mask;
+                self.last_pill_w = weather_w;
                 if self.panel {
                     f.rounded(
                         Rect::new(1., 1., weather_w - 2., r.h - 2.),
@@ -1242,38 +1481,39 @@ impl App for Lyrics {
         let out_alpha = (1. - q * q).clamp(0., 1.);
         let in_alpha = (1. - (1. - q) * (1. - q)).clamp(0., 1.);
 
-        let lyrics_target_w = {
-            let size = self.cfg.font_size as f32 * 4. / 3.;
-            let small = (size - 16. / 3.).max(28. / 3.);
-            let tw = f.measure(self.main_font(size), &self.text);
-            let sw = f.measure(Font::ui(small), &self.sub);
-            let cover = if self.cfg.show_cover && r.w >= 160. + r.h {
-                r.h
-            } else {
-                0.
-            };
-            let max_w = r.w.min(self.cfg.width as f32 + cover);
-            if self.fill || self.cfg.fixed_width {
-                max_w
-            } else {
-                let margin = if self.align() == 0.5 { 28. } else { 16. };
-                (cover + (((tw.max(sw) + margin) / 8.).ceil() * 8.).max(80.)).min(max_w)
-            }
-        };
-        let to_w = if self.slot == Slot::Weather {
-            weather_w
+        let lyrics_mode = if self.slot == Slot::Weather {
+            LayerMode::Leaving
         } else {
-            lyrics_target_w
+            LayerMode::Entering
+        };
+        let (layout, layers) = self.prepare_lyrics_layer(f, r, lyrics_mode);
+        let (to_w, to_pill_w, pill_mask) = if self.slot == Slot::Weather {
+            (weather_w, weather_w, self.weather_hover_mask)
+        } else {
+            let steady_w = layout.steady_width(self.hover, r.w);
+            (
+                steady_w,
+                layers.width.min(steady_w),
+                mix(self.slot_from_mask, layers.mask, q),
+            )
         };
         let from_w = if self.slot_from_width > 1. {
             self.slot_from_width
         } else {
             to_w
         };
+        let from_pill_w = if self.slot_from_pill_w > 1. {
+            self.slot_from_pill_w
+        } else {
+            from_w
+        };
         let width = mix(from_w, to_w, q).min(r.w).max(1.);
+        let pill_w = mix(from_pill_w, to_pill_w, q).min(width).max(0.);
         self.visible = width;
         self.buttons = None;
         self.progress_rail = None;
+        self.last_pill_mask = pill_mask;
+        self.last_pill_w = pill_w;
         if self.panel {
             f.rounded(
                 Rect::new(1., 1., width - 2., r.h - 2.),
@@ -1281,8 +1521,30 @@ impl App for Lyrics {
                 Color::hex(0x222226).alpha(179. / 255.),
             );
         }
+        if pill_mask > 0.005 && pill_w > 4. {
+            let pill_x = (width - pill_w) * self.dock();
+            f.rounded(
+                Rect::new(
+                    pill_x + 2.,
+                    4.,
+                    (pill_w - 4.).max(0.),
+                    (r.h - 8.).max(0.),
+                ),
+                6.,
+                self.overlay(0x17, 0x14, pill_mask),
+            );
+        }
         if self.slot == Slot::Weather {
-            self.paint_lyrics_layer(f, r, Some(width), out_dy, out_alpha, false);
+            self.paint_lyrics_layer(
+                f,
+                r,
+                layout,
+                layers,
+                Some(width),
+                out_dy,
+                out_alpha,
+                LayerMode::Leaving,
+            );
             self.draw_weather_slot(
                 f,
                 r,
@@ -1290,7 +1552,7 @@ impl App for Lyrics {
                 weather_w.min(width),
                 in_dy,
                 in_alpha,
-                self.weather_hover_mask,
+                0.,
                 colors,
             );
         } else {
@@ -1304,7 +1566,16 @@ impl App for Lyrics {
                 0.,
                 colors,
             );
-            self.paint_lyrics_layer(f, r, Some(width), in_dy, in_alpha, false);
+            self.paint_lyrics_layer(
+                f,
+                r,
+                layout,
+                layers,
+                Some(width),
+                in_dy,
+                in_alpha,
+                LayerMode::Entering,
+            );
         }
     }
 }
@@ -1342,6 +1613,12 @@ impl Surface {
             context: Context::new(Theme::dark()),
             target,
         }
+    }
+    pub fn clock(&self) -> std::time::Instant {
+        self.clock
+    }
+    pub fn sync_clock(&mut self) {
+        self.app.motion.now = self.clock.elapsed().as_millis() as u64;
     }
     pub fn pixels(&self) -> &[u32] {
         &self.target.snapshot().pixels
