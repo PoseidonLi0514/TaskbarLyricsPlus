@@ -3,82 +3,57 @@
 [![build](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/actions/workflows/build.yml/badge.svg)](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-在 Windows 任务栏的空白处看歌词。鼠标移入就能查看封面、暂停或切歌，移开后继续显示逐字歌词。也可以切换成置顶浮窗。
+面向 Windows 11 x64 的轻量任务栏音乐与天气小组件，基于 [ChissaQAQ/TaskbarLyrics](https://github.com/ChissaQAQ/TaskbarLyrics)（v2.0.0）二次开发，采用 Rust + CPUI 编写，无需安装 .NET 运行时。
 
 ![逐字歌词、译文、悬停播放控制和右对齐动画](docs/taskbar-v2.gif)
 
-## 下载与升级
+## 下载与快速上手
 
-**TaskbarLyrics 2.0.0 正式版** 面向 Windows 11 x64，采用 Rust 和 CPUI，运行无需安装 .NET。
+[下载 Windows x64 ZIP](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics-win-x64.zip) · [单文件 EXE](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics.exe) · [发布页](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest)
 
-[下载 Windows x64 ZIP](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics-win-x64.zip) · [单文件 EXE](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest/download/TaskbarLyrics.exe) · [发布页](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases/latest) · [更新日志](CHANGELOG.md)
+1. 解压运行 `TaskbarLyrics.exe`（默认支持任务栏自动避让嵌入，也可右键切换为独立置顶浮窗）。
+2. 在音乐播放器中开启「系统媒体控件（SMTC）」；首次安装默认关闭联网，按需在「右键 → 设置 → 歌词」中开启在线搜词与配图。
+3. 鼠标悬停查看歌名、封面与播控按钮，左键点击展开滚动歌词 / 天气浮窗，滚轮在歌词与天气槽位间平滑切换。
 
-- **首次使用**请将 ZIP 解压到可写目录，运行 `TaskbarLyrics.exe`。程序未签名，可用 `Get-FileHash "TaskbarLyrics.exe"` 对照同一发布页的 `SHA256SUMS.txt`。
-- **从 1.0.32 或 2.0 RC1 升级**可在设置里检查更新。手动更新时，先退出歌词条并关闭设置、统计窗口，再替换原目录中的同名 EXE。
-- **旧数据**会在 2.0 首次启动时导入。用过 RC1 的用户会继续使用已有的 2.0 配置和听歌记录。若要回退，可从[历史版本](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/releases)下载旧程序。2.0 新增的数据不会自动写回 1.x。
+## 主要功能
 
-## 第一次使用
+- **任务栏歌词与播控**：双行/单行逐字歌词、译文/罗马音/下一句预览、单曲与全局时间偏移、底部可点击/拖拽进度条、悬停封面与播控按钮、全屏自动隐藏。
+- **Fluent 媒体与滚动歌词浮窗**：点击歌词条弹出媒体卡片，实时同步滚动歌词，支持进度跳转、播控、随机/循环切换与收藏。
+- **任务栏天气与 24h 预报浮窗**：任务栏集成天气槽位，支持自动轮播与鼠标滚轮切换（可反转滚轮方向），支持 Windows 原生定位或手动城市搜索（Open-Meteo 数据源），点击查看 24 小时逐时预报。
+- **QQ 音乐专项适配**：支持 QRC 逐字歌词解析、SMTC 时间轴稳态防串台、UIA 进度跳转与底栏收藏状态同步。
+- **听歌统计与年度报告**：本地记录听歌历史，按播放器与时间范围查看趋势、排行、时段热力图和年度汇总，支持导出/合并备份与分享图。
 
-1. 在播放器里开启「系统媒体控件（SMTC）」。播放时打开 Windows 快速设置，确认系统能显示歌名和歌手。
-2. 首次全新安装默认关闭联网。右键歌词条 → 打开设置 → 歌词，按需启用「在线搜索歌词和配图」，点击「应用」。浏览器默认被屏蔽，可在同一页更改。
-3. 在「通用」中选择显示器和停靠位置。自动避让会寻找任务栏空档，空档太小时可能暂时隐藏。锁定位置后可从托盘图标打开设置。
-4. 右键「第二行」可选译文、罗马音或关闭。有副行但没有对应译文或罗马音时会预览下一句。右键「歌词偏移」可调整全局或当前歌曲的时间，单曲调整在切歌时重置。
+## 与原项目（TaskbarLyrics v2.0.0）的区别
 
-<details>
-<summary>查看通用设置</summary>
-
-![显示器、自动避让和停靠方向](docs/settings-v2.png)
-
-</details>
-
-## 听歌统计
-
-右键进入听歌统计，按播放器或时间范围查看趋势、排行和收听时段。将鼠标放在柱状图或热力图上查看数据。点击右上方「年度报告」查看全年汇总。支持导出、合并备份和保存分享图。
-
-![听歌统计，使用合成示例数据](docs/statistics-v2.png)
-
-## 迁移与隐私
-
-| 数据 | 2.0 的处理方式 |
+| 方面 | TaskbarLyricsPlus（本仓库） |
 | --- | --- |
-| 配置、听歌历史 | 首次启动从 `%APPDATA%\TaskbarLyrics` 和本机旧实验版 `%LOCALAPPDATA%\LyricsCPUI-Next` 导入。存在两份配置时取最近修改的一份，听歌片段合并去重。 |
-| 数据目录 | 默认写入 `%LOCALAPPDATA%\TaskbarLyrics\v2`。同目录已有 `TaskbarLyrics-data` 文件夹时使用其中的 `v2` 子目录，兼容旧实验版的 `LyricsCPUI-data`。便携模式只读取便携目录。 |
-| 旧缓存 | 只读复用歌词和封面。清理 2.0 缓存不会删除旧目录里的副本。 |
-| 网络 | 沿用已有联网开关，1.x 没有此开关时保留原来的联网行为。在线搜词会向网易云音乐、QQ 音乐、LRCLIB 或酷狗查询歌名、歌手和时长，配图会请求相应图片服务。听歌历史保存在本机，可在「通用」里关闭记录。 |
-| 更新 | 自动检查可关闭。检查访问项目的 GitHub Releases，点击「更新并重启」后才下载并核对 SHA-256。稳定版跳过候选版。 |
-
-1.x 和 2.x 共用 `TaskbarLyrics` 自启动项。若程序路径改变，请在新版本的「设置 → 通用」中重新启用开机自启动。
-
-## 性能
-
-同一台 Windows 11 电脑上，分别用 WPF 1.0.32 和 Rust 2.0.0-rc.1 绘制相同的双行逐字歌词。每轮 720 帧，共三轮，取各轮指标的中位数。
-
-| 离屏渲染指标 | WPF 1.0.32 | Rust 2.0.0-rc.1 |
-| --- | ---: | ---: |
-| 活跃工作集 | 93.08 MiB | 11.76 MiB |
-| 活跃私有提交 | 48.34 MiB | 2.23 MiB |
-| CPU 时间占单个逻辑核 | 4.94% | 0.52% |
-| 单帧耗时中位数 | 433.5 µs | 74 µs |
-| 单帧耗时 P95 | 769 µs | 153 µs |
-
-这些值只覆盖绘制测试。另一次副屏隐藏探测中，2.0 在播放器实际播放且歌词缓存命中时，工作集约 32 MiB。任务栏显示、配图、系统缩放和播放器都会影响结果。[测试方法](docs/rc1.md) · [三轮原始数据](docs/benchmark-rc1.json)
+| **任务栏天气** | 新增任务栏天气槽位、24h 天气浮窗、自动轮播与悬停滚轮平滑切换（支持滚轮方向反转） |
+| **媒体与歌词浮窗** | 新增点击歌词条弹出的 Fluent 媒体控制与实时滚动歌词卡片，以及收藏按钮 |
+| **底部进度条** | 新增任务栏底部可点击/拖拽进度条，支持自适应或自定义颜色与透明度 |
+| **QQ 音乐适配** | 新增 QQ 音乐 QRC 逐字歌词、时间轴稳态修正、UIA 进度跳转与收藏状态同步 |
+| **宽度与悬停体验** | 默认固定歌词宽度，悬停长歌名/歌手改为限宽单向无缝滚动，避免任务栏宽度抖动 |
+| **发布与更新** | 内置检查更新指向本仓库 Releases，推送 `v2.*` 标签自动构建并发布；数据目录继续兼容 `%LOCALAPPDATA%\TaskbarLyrics\v2` |
 
 ## 从源码构建
 
-在 Windows x64 上准备稳定版 Rust、对应的 Windows 链接工具和 Python 3.11+。在仓库根目录运行以下命令。
+准备 Windows x64 稳定版 Rust 工具链与 Python 3.11+（依赖 `Pillow`）：
 
 ```powershell
-python -m pip install "Pillow>=11,<13"
+# 本地快速测试包（输出至 Temp/cp3-fast/TaskbarLyrics.exe）
+cargo build --profile fast
+python -B bench/package.py --fast
+
+# 正式发布构建与校验（输出至 publish/v2/）
 $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/build"
 cargo build --release --locked
-python -B "bench/package.py"
-python -B "bench/verify.py"
-python -B "bench/migration.py"
-python -B "bench/motion.py"
+python -B bench/package.py
+python -B bench/verify.py
+python -B bench/migration.py
+python -B bench/motion.py
 ```
 
-打包脚本为 EXE 嵌入图标、版本信息和 Windows 清单。可分发的程序、ZIP 和校验文件在 `publish/v2/` 下。推送 `v2.*` 标签时，GitHub Actions 会自动构建校验并发布到 GitHub Releases。
+## 致谢与协议
 
-遇到问题请[提交 Issue](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/issues)，附上应用版本、Windows 版本、播放器、显示缩放和复现步骤。日志和截图请先隐去个人信息。
-
-项目使用 [MIT 许可证](LICENSE)。UI 基于 [CPUI](https://github.com/DEEIX-AI/cpui)，附[许可文本](licenses/cpui/LICENSE)和[声明](licenses/cpui/NOTICE)。
+- 特别感谢原项目 **[ChissaQAQ/TaskbarLyrics](https://github.com/ChissaQAQ/TaskbarLyrics)** 及其作者，提供了出色的 Rust + CPUI 架构、任务栏嵌入方案、流畅动效、听歌统计与工程校验基石；本仓库的所有增强功能均在其 v2.0.0 之上演进。
+- 感谢底层 UI 框架 **[CPUI](https://github.com/DEEIX-AI/cpui)**（见 [LICENSE](licenses/cpui/LICENSE) 与 [NOTICE](licenses/cpui/NOTICE)）。
+- 本项目沿用原项目 [MIT 许可证](LICENSE)。遇到问题请[提交 Issue](https://github.com/PoseidonLi0514/TaskbarLyricsPlus/issues)。
