@@ -133,6 +133,10 @@ struct Panel {
     logo: cpui::Bitmap,
     frame: Option<(bool, f32)>,
     chart_hover: Option<(u32, (f32, f32))>,
+    city_query: String,
+    city_searching: Option<std::thread::JoinHandle<Vec<crate::weather::CityCandidate>>>,
+    city_results: Vec<crate::weather::CityCandidate>,
+    city_searched: bool,
 }
 impl Panel {
     fn new(tab: usize, fixture: bool) -> Self {
@@ -164,6 +168,10 @@ impl Panel {
             logo: cpui::Bitmap::from_png(include_bytes!("../assets/app.png")).expect("app.png"),
             frame: None,
             chart_hover: None,
+            city_query: String::new(),
+            city_searching: None,
+            city_results: Vec::new(),
+            city_searched: false,
         }
     }
     fn save(&mut self) -> bool {
@@ -180,6 +188,13 @@ impl Panel {
             })
         {
             self.notice = "请输入 #RRGGBB 格式的颜色".into();
+            return false;
+        }
+        if c.weather_enabled
+            && c.weather_location_mode == "manual"
+            && (c.weather_lat.is_none() || c.weather_lon.is_none())
+        {
+            self.notice = "请先搜索并选择一个城市，或切回自动定位".into();
             return false;
         }
         c.player_blocklist = self
@@ -316,6 +331,116 @@ impl Panel {
                     );
                     ui.separator();
                     switch(ui, "开机自启", "登录 Windows 时启动此版本", &mut self.auto);
+                });
+                group(ui, "天气组件", |ui| {
+                    switch(
+                        ui,
+                        "启用天气组件",
+                        "在任务栏轮换展示当前天气，支持鼠标滚轮切换和点击展开 24 小时预报",
+                        &mut c.weather_enabled,
+                    );
+                    if c.weather_enabled {
+                        ui.separator();
+                        switch(
+                            ui,
+                            "定时自动轮换",
+                            "播放歌词期间按设定间隔自动切到天气再切回歌词",
+                            &mut c.weather_rotate,
+                        );
+                        if c.weather_rotate {
+                            ui.separator();
+                            number(
+                                ui,
+                                "轮换间隔（秒）",
+                                "歌词显示多久后切到天气",
+                                &mut c.weather_interval_sec,
+                                10,
+                                300,
+                                5,
+                            );
+                            ui.separator();
+                            number(
+                                ui,
+                                "天气停留（秒）",
+                                "每次轮换展示天气的时长",
+                                &mut c.weather_dwell_sec,
+                                3,
+                                60,
+                                1,
+                            );
+                        }
+                        ui.separator();
+                        select(
+                            ui,
+                            "定位方式",
+                            "优先使用 Windows 系统定位，也可手动搜索城市",
+                            &mut c.weather_location_mode,
+                            &[("auto", "自动定位（系统）"), ("manual", "手动指定城市")],
+                        );
+                        if c.weather_location_mode == "manual" {
+                            ui.separator();
+                            let current_city = if !c.weather_city.trim().is_empty()
+                                && let (Some(lat), Some(lon)) = (c.weather_lat, c.weather_lon)
+                            {
+                                format!("当前已选：{}（{lat:.2}, {lon:.2}）", c.weather_city.trim())
+                            } else {
+                                "尚未选择城市，请输入城市名称搜索".into()
+                            };
+                            row(ui, "搜索城市", &current_city, |ui| {
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    ui.text_input(&mut self.city_query)
+                                        .placeholder("如：西安 / 北京")
+                                        .w(156);
+                                    let busy = self.city_searching.is_some();
+                                    if ui.button(if busy { "搜索中…" } else { "搜索" }).clicked()
+                                        && !busy
+                                        && !self.fixture
+                                    {
+                                        let q = self.city_query.trim().to_owned();
+                                        if !q.is_empty() {
+                                            self.city_searched = false;
+                                            self.city_results.clear();
+                                            self.city_searching =
+                                                Some(std::thread::spawn(move || {
+                                                    crate::weather::search_cities(&q)
+                                                }));
+                                            ui.request_repaint_after(
+                                                std::time::Duration::from_millis(120),
+                                            );
+                                        }
+                                    }
+                                });
+                            });
+                            if !self.city_results.is_empty() {
+                                ui.separator();
+                                let mut picked = None;
+                                for (idx, cand) in self.city_results.iter().enumerate() {
+                                    let label = cand.display_label();
+                                    let coord = format!("{:.2}, {:.2}", cand.lat, cand.lon);
+                                    row(ui, &label, &coord, |ui| {
+                                        if ui.button("选择").clicked() {
+                                            picked = Some(idx);
+                                        }
+                                    });
+                                    if idx + 1 < self.city_results.len() {
+                                        ui.separator();
+                                    }
+                                }
+                                if let Some(idx) = picked {
+                                    let cand = self.city_results[idx].clone();
+                                    c.weather_city = cand.name.clone();
+                                    c.weather_lat = Some(cand.lat);
+                                    c.weather_lon = Some(cand.lon);
+                                    self.notice = format!("已选择：{}，点击应用生效", cand.name);
+                                    self.city_results.clear();
+                                    self.city_searched = false;
+                                }
+                            } else if self.city_searched && self.city_searching.is_none() {
+                                ui.separator();
+                                row(ui, "未找到匹配城市", "可尝试输入城市中文名或拼音", |_| {});
+                            }
+                        }
+                    }
                 });
                 group(ui, "听歌统计", |ui| {
                     switch(
@@ -637,6 +762,13 @@ impl Panel {
                         "播放 QQ 音乐时优先查询 QQ 音乐原生 QRC 逐字歌词（含译文/罗马音）；其他播放器按顺序查询网易云、QQ 音乐和 LRCLIB，缺少逐字数据时由酷狗补齐。",
                         |_| {},
                     );
+                    ui.separator();
+                    row(
+                        ui,
+                        "天气数据",
+                        "实况、24 小时预报与城市搜索由 Open-Meteo (CC BY 4.0) 提供，坐标反查由 BigDataCloud 提供，自动定位使用 Windows 系统定位服务。",
+                        |_| {},
+                    );
                 });
             }
         }
@@ -876,6 +1008,21 @@ impl App for Panel {
                 .unwrap_or_else(|_| "检查失败".into());
         } else if self.checking.is_some() {
             ui.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        if self
+            .city_searching
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            self.city_results = self
+                .city_searching
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_default();
+            self.city_searched = true;
+        } else if self.city_searching.is_some() {
+            ui.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if let Some(job) = self.download.take() {
             if job.is_finished() {

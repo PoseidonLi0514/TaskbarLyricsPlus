@@ -102,6 +102,14 @@ pub struct Config {
     pub player_blocklist: Vec<String>,
     pub online: bool,
     pub update_check: bool,
+    pub weather_enabled: bool,
+    pub weather_rotate: bool,
+    pub weather_interval_sec: i32,
+    pub weather_dwell_sec: i32,
+    pub weather_location_mode: String,
+    pub weather_city: String,
+    pub weather_lat: Option<f64>,
+    pub weather_lon: Option<f64>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -146,6 +154,14 @@ impl Default for Config {
             player_blocklist: vec!["chrome".into(), "msedge".into(), "firefox".into()],
             online: false,
             update_check: false,
+            weather_enabled: true,
+            weather_rotate: true,
+            weather_interval_sec: 30,
+            weather_dwell_sec: 8,
+            weather_location_mode: "auto".into(),
+            weather_city: String::new(),
+            weather_lat: None,
+            weather_lon: None,
         }
     }
 }
@@ -164,6 +180,11 @@ impl Config {
         cfg.monitor = cfg.monitor.clamp(0, 15);
         cfg.offset_ms = cfg.offset_ms.clamp(-15000, 15000);
         cfg.progress_track_opacity = cfg.progress_track_opacity.clamp(10, 100);
+        cfg.weather_interval_sec = cfg.weather_interval_sec.clamp(10, 300);
+        cfg.weather_dwell_sec = cfg.weather_dwell_sec.clamp(3, 60);
+        if !matches!(cfg.weather_location_mode.as_str(), "auto" | "manual") {
+            cfg.weather_location_mode = "auto".into();
+        }
         cfg
     }
     pub fn save(&self) -> io::Result<()> {

@@ -18,6 +18,9 @@ mod qqmusic;
 mod stats;
 mod update;
 mod view;
+mod weather;
+mod weather_flyout;
+mod weather_icons;
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -79,6 +82,16 @@ fn main() {
         flyout::samples(dir);
         return;
     }
+    if let Some(path) = args.get(2).filter(|_| args[1] == "--weather-shots") {
+        let dir = std::path::Path::new(path);
+        std::fs::create_dir_all(dir).unwrap();
+        let log = dir.join("error.log");
+        std::panic::set_hook(Box::new(move |e| {
+            let _ = std::fs::write(&log, e.to_string());
+        }));
+        weather_flyout::samples(dir);
+        return;
+    }
     if let Some(path) = args.get(2).filter(|_| args[1] == "--alignment-shots") {
         bench::alignment(std::path::Path::new(path));
         return;
@@ -134,6 +147,8 @@ fn main() {
         host::check();
         menu::check();
         flyout::check();
+        weather::check();
+        weather_flyout::check();
         return;
     }
     if let Some(dir) = args.get(2).filter(|_| args[1] == "--bench") {

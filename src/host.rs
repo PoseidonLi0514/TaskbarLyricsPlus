@@ -1,10 +1,10 @@
 use crate::{
     config::{Config, home},
-    desktop, flyout, menu,
+    desktop, flyout, menu, weather, weather_flyout,
 };
 use crate::{
     media::{Command, FlyoutLine, FlyoutMeta, Listener},
-    view::{LINE_MS, Surface},
+    view::{LINE_MS, Slot, Surface},
 };
 use std::{
     io::{Error, Result},
@@ -13,7 +13,12 @@ use std::{
 };
 use windows_sys::Win32::{
     System::Threading::CreateMutexW,
-    UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+    UI::Input::{
+        GetRawInputData, HRAWINPUT,
+        KeyboardAndMouse::{ReleaseCapture, SetCapture},
+        RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE,
+        RIM_TYPEMOUSE, RegisterRawInputDevices,
+    },
 };
 use windows_sys::{
     Win32::{
@@ -26,11 +31,57 @@ use windows_sys::{
     core::w,
 };
 
+const WHEEL_MSG: u32 = WM_APP + 145;
+const RI_MOUSE_WHEEL_FLAG: u16 = 0x0400;
+
+fn set_raw_wheel(hwnd: HWND, enable: bool) {
+    let rid = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x02,
+        dwFlags: if enable {
+            RIDEV_INPUTSINK
+        } else {
+            RIDEV_REMOVE
+        },
+        hwndTarget: if enable { hwnd } else { null_mut() },
+    };
+    unsafe {
+        RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
+fn raw_wheel_delta(lparam: LPARAM) -> Option<i16> {
+    let mut raw = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    unsafe {
+        let got = GetRawInputData(
+            lparam as HRAWINPUT,
+            RID_INPUT,
+            (&mut raw as *mut RAWINPUT).cast(),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if got == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE {
+            return None;
+        }
+        let btn = raw.data.mouse.Anonymous.Anonymous;
+        if btn.usButtonFlags & RI_MOUSE_WHEEL_FLAG != 0 {
+            let delta = btn.usButtonData as i16;
+            return (delta != 0).then_some(delta);
+        }
+    }
+    None
+}
+
 unsafe extern "system" fn procedure(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     unsafe {
         match m {
             desktop::ICON_MSG => {
                 PostMessageW(h, desktop::ICON_MSG + 1, a, b);
+                0
+            }
+            WM_MOUSEWHEEL => {
+                PostMessageW(h, WHEEL_MSG, a, b);
                 0
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
@@ -376,6 +427,17 @@ pub fn check() {
     s.app.cfg.show_progress = false;
     s.draw_at(16);
     assert!(s.app.progress_rail.is_none());
+    // 验证天气槽位绘制与纵向滚动切换动画
+    s.app.weather = Some(weather::fixture_snapshot());
+    s.app.weather_status = weather::WeatherStatus::Ready;
+    assert!(s.app.switch_slot(Slot::Weather, 1.));
+    assert!(s.app.animating());
+    s.draw_at(120);
+    assert!(s.app.animating());
+    s.draw_at(400);
+    assert!(!s.app.animating());
+    assert!(s.app.is_weather());
+    assert!(s.app.visible >= 112.);
     assert_eq!(
         desktop::gap(1200, vec![(0, 100), (450, 750), (1100, 1200)], true),
         Some((756, 1094))
@@ -605,6 +667,12 @@ fn session(
         let mut surface = Surface::configured(cx as _, cy as _, scale, cfg.clone());
         let mut listener =
             (!demo).then(|| Listener::new(cfg.clone(), probe || preview, std::mem::take(resume)));
+        let mut weather_svc = (cfg.weather_enabled && !transient && !preview)
+            .then(|| weather::Service::new(cfg.clone()));
+        if let Some(ws) = &weather_svc {
+            surface.app.weather = ws.state.snapshot.clone();
+            surface.app.weather_status = ws.state.status.clone();
+        }
         surface.app.panel = !taskbar;
         surface.app.fill = auto;
         surface.app.light = desktop::light();
@@ -637,6 +705,14 @@ fn session(
         let mut popup: Option<menu::Popup> = None;
         let mut card: Option<flyout::Popup> = None;
         let mut card_blur_in_bar: Option<Instant> = None;
+        let mut weather_card: Option<weather_flyout::Popup> = None;
+        let mut weather_blur_in_bar: Option<Instant> = None;
+        let mut last_wheel: Option<Instant> = None;
+        let mut raw_wheel_on = false;
+        let mut slot_elapsed = Duration::ZERO;
+        let mut manual_slot_hold = false;
+        let mut last_rotate_tick = start;
+        let mut had_media = false;
         let mut demo_favorite = true;
         let mut pressed = None;
         let mut drag: Option<(POINT, i32, i32, bool)> = None;
@@ -689,6 +765,7 @@ fn session(
                 fullscreen = !probe && cfg.hide_on_fullscreen && desktop::full(hwnd);
                 if fullscreen || *hidden {
                     card = None;
+                    weather_card = None;
                 }
                 if let Some(ic) = &mut icon {
                     ic.tooltip(&v.title, &v.artist, locked)
@@ -813,6 +890,52 @@ fn session(
                     }
                     continue;
                 }
+                if let Some(wc) = weather_card.as_mut().filter(|c| c.hwnd() == msg.hwnd) {
+                    if let Some(action) = wc.event(&msg) {
+                        match action {
+                            weather_flyout::Action::Close => {
+                                if msg.message == weather_flyout::CANCEL {
+                                    let mut pt = POINT::default();
+                                    let mut wr = RECT::default();
+                                    if GetCursorPos(&mut pt) != 0
+                                        && GetWindowRect(hwnd, &mut wr) != 0
+                                        && (wr.left..=wr.right).contains(&pt.x)
+                                        && (wr.top..=wr.bottom).contains(&pt.y)
+                                    {
+                                        weather_blur_in_bar = Some(Instant::now());
+                                    }
+                                }
+                                weather_card = None;
+                            }
+                            weather_flyout::Action::Locate => {
+                                if cfg.weather_location_mode != "auto" {
+                                    cfg.weather_location_mode = "auto".into();
+                                    if cfg.save().is_ok() {
+                                        modified = stamp();
+                                    }
+                                    let svc = weather::Service::new(cfg.clone());
+                                    svc.refresh(true);
+                                    v.weather = svc.state.snapshot.clone();
+                                    v.weather_status = svc.state.status.clone();
+                                    weather_svc = Some(svc);
+                                    dirty = true;
+                                } else if let Some(ws) = &weather_svc {
+                                    ws.refresh(true);
+                                }
+                            }
+                            weather_flyout::Action::Refresh => {
+                                if let Some(ws) = &weather_svc {
+                                    ws.refresh(false);
+                                }
+                            }
+                            weather_flyout::Action::OpenSettings => {
+                                weather_card = None;
+                                desktop::panel("--settings");
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let tray_event = msg.message == desktop::ICON_MSG + 1;
                 let picked = if let Some(p) = popup.as_mut().filter(|p| p.hwnd() == msg.hwnd) {
                     let Some(cmd) = p.event(&msg) else { continue };
@@ -848,6 +971,7 @@ fn session(
                             WM_LBUTTONUP => 1,
                             WM_RBUTTONUP => {
                                 card = None;
+                                weather_card = None;
                                 let song = listener.as_ref().and_then(Listener::offset);
                                 popup = menu::Popup::open(&cfg, *hidden, song);
                                 if popup.is_some() {
@@ -941,13 +1065,49 @@ fn session(
                     break 'run;
                 }
                 if !locked && msg.hwnd == hwnd {
+                    let wheel_delta = if matches!(msg.message, WM_MOUSEWHEEL | WHEEL_MSG) {
+                        Some(((msg.wParam >> 16) & 0xffff) as i16)
+                    } else if msg.message == WM_INPUT && raw_wheel_on && v.hover {
+                        raw_wheel_delta(msg.lParam)
+                    } else {
+                        None
+                    };
+                    if let Some(delta) = wheel_delta {
+                        if cfg.weather_enabled
+                            && !probe
+                            && delta != 0
+                            && last_wheel.is_none_or(|t| t.elapsed() >= Duration::from_millis(260))
+                        {
+                            last_wheel = Some(Instant::now());
+                            let next = if v.is_weather() {
+                                Slot::Lyrics
+                            } else {
+                                Slot::Weather
+                            };
+                            let dir = if delta > 0 { 1. } else { -1. };
+                            if v.switch_slot(next, dir) {
+                                card = None;
+                                weather_card = None;
+                                slot_elapsed = Duration::ZERO;
+                                manual_slot_hold = true;
+                                dirty = true;
+                            }
+                        }
+                        if msg.message != WM_INPUT {
+                            continue;
+                        }
+                    }
                     let mut p = POINT::default();
                     GetCursorPos(&mut p);
                     let lx = (msg.lParam as i16) as f32 / scale;
                     let ly = ((msg.lParam >> 16) as i16) as f32 / scale;
                     let view_h = cy as f32 / scale;
-                    let prog = hit_progress(lx, ly, v.progress_rail, view_h);
-                    let b = if prog.is_some() {
+                    let prog = if v.is_weather() {
+                        None
+                    } else {
+                        hit_progress(lx, ly, v.progress_rail, view_h)
+                    };
+                    let b = if v.is_weather() || prog.is_some() {
                         None
                     } else {
                         hit(lx, v.buttons)
@@ -994,6 +1154,7 @@ fn session(
                             {
                                 *moved = true;
                                 card = None;
+                                weather_card = None;
                                 x = (ox + p.x - origin.x)
                                     .clamp(rect.left, rect.right - drawn_width);
                                 if !taskbar {
@@ -1042,32 +1203,61 @@ fn session(
                                         break 'run;
                                     }
                                 } else if !moved && !probe {
-                                    let recent_blur = card_blur_in_bar
-                                        .take()
-                                        .is_some_and(|t| t.elapsed() < Duration::from_millis(240));
-                                    if card.is_some() || recent_blur {
-                                        card = None;
+                                    if v.is_weather() {
+                                        let recent_blur =
+                                            weather_blur_in_bar.take().is_some_and(|t| {
+                                                t.elapsed() < Duration::from_millis(240)
+                                            });
+                                        if weather_card.is_some() || recent_blur {
+                                            weather_card = None;
+                                        } else {
+                                            card = None;
+                                            popup = None;
+                                            let mut anchor_rect = RECT::default();
+                                            if GetWindowRect(hwnd, &mut anchor_rect) != 0 {
+                                                let state = weather_svc
+                                                    .as_ref()
+                                                    .map(|ws| ws.state.clone())
+                                                    .unwrap_or_else(|| weather::WeatherState {
+                                                        snapshot: v.weather.clone(),
+                                                        status: v.weather_status.clone(),
+                                                        rev: 1,
+                                                    });
+                                                weather_card =
+                                                    weather_flyout::Popup::open(anchor_rect, state);
+                                            }
+                                        }
                                     } else {
-                                        popup = None;
-                                        let mut anchor_rect = RECT::default();
-                                        if GetWindowRect(hwnd, &mut anchor_rect) != 0 {
-                                            let (meta, lyrics, cover) = if let Some(l) = &listener {
-                                                l.refresh_favorite();
-                                                (
-                                                    l.flyout_meta(v),
-                                                    l.flyout_lyrics(),
-                                                    l.flyout_cover(v),
-                                                )
-                                            } else {
-                                                let (m, ly) = demo_flyout(v, demo_favorite);
-                                                (m, ly, None)
-                                            };
-                                            card = flyout::Popup::open(
-                                                anchor_rect,
-                                                meta,
-                                                lyrics,
-                                                cover,
-                                            );
+                                        let recent_blur =
+                                            card_blur_in_bar.take().is_some_and(|t| {
+                                                t.elapsed() < Duration::from_millis(240)
+                                            });
+                                        if card.is_some() || recent_blur {
+                                            card = None;
+                                        } else {
+                                            weather_card = None;
+                                            popup = None;
+                                            let mut anchor_rect = RECT::default();
+                                            if GetWindowRect(hwnd, &mut anchor_rect) != 0 {
+                                                let (meta, lyrics, cover) =
+                                                    if let Some(l) = &listener {
+                                                        l.refresh_favorite();
+                                                        (
+                                                            l.flyout_meta(v),
+                                                            l.flyout_lyrics(),
+                                                            l.flyout_cover(v),
+                                                        )
+                                                    } else {
+                                                        let (m, ly) = demo_flyout(v, demo_favorite);
+                                                        (m, ly, None)
+                                                    };
+                                                card = flyout::Popup::open(
+                                                    anchor_rect,
+                                                    meta,
+                                                    lyrics,
+                                                    cover,
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1125,7 +1315,9 @@ fn session(
                         let hit = WindowFromPoint(p);
                         hit == hwnd || hit == tray || IsChild(tray, hit) != 0
                     });
-                let prog_hover = if let Some(ratio) = seeking {
+                let prog_hover = if v.is_weather() {
+                    None
+                } else if let Some(ratio) = seeking {
                     Some(ratio)
                 } else if hover {
                     hit_progress(
@@ -1137,7 +1329,7 @@ fn session(
                 } else {
                     None
                 };
-                let button = if hover && prog_hover.is_none() {
+                let button = if !v.is_weather() && hover && prog_hover.is_none() {
                     hit((p.x - r.left) as f32 / scale, v.buttons)
                 } else {
                     None
@@ -1152,6 +1344,17 @@ fn session(
                 v.hover = hover;
                 v.button = button;
                 v.progress_hover = prog_hover;
+            }
+            let want_raw_wheel = cfg.weather_enabled
+                && !locked
+                && !probe
+                && v.hover
+                && card.is_none()
+                && weather_card.is_none()
+                && popup.is_none();
+            if want_raw_wheel != raw_wheel_on {
+                set_raw_wheel(hwnd, want_raw_wheel);
+                raw_wheel_on = want_raw_wheel;
             }
             let now = Instant::now();
             if preview {
@@ -1189,6 +1392,62 @@ fn session(
                 v.demo(animation.as_millis() as u64);
             }
             dirty |= v.sync_pause(start.elapsed().as_millis() as u64);
+            if let Some(ws) = &mut weather_svc
+                && ws.poll()
+            {
+                v.weather = ws.state.snapshot.clone();
+                v.weather_status = ws.state.status.clone();
+                dirty = true;
+            }
+            let rotate_dt = now.saturating_duration_since(last_rotate_tick);
+            last_rotate_tick = now;
+            if cfg.weather_enabled && !transient && !preview {
+                let has_media = !v.title.is_empty();
+                let busy = v.hover
+                    || drag.is_some()
+                    || seeking.is_some()
+                    || card.is_some()
+                    || weather_card.is_some()
+                    || popup.is_some();
+                if !had_media && has_media && v.is_weather() && !manual_slot_hold {
+                    if v.switch_slot(Slot::Lyrics, 1.) {
+                        slot_elapsed = Duration::ZERO;
+                        dirty = true;
+                    }
+                } else if !busy {
+                    if !has_media && v.weather.is_some() && !manual_slot_hold {
+                        if !v.is_weather() && v.switch_slot(Slot::Weather, 1.) {
+                            slot_elapsed = Duration::ZERO;
+                            dirty = true;
+                        }
+                    } else if cfg.weather_rotate && v.weather.is_some() {
+                        slot_elapsed += rotate_dt;
+                        if v.is_weather() {
+                            let dwell = if manual_slot_hold {
+                                cfg.weather_interval_sec.max(cfg.weather_dwell_sec) as u64
+                            } else {
+                                cfg.weather_dwell_sec as u64
+                            };
+                            if has_media
+                                && slot_elapsed >= Duration::from_secs(dwell)
+                                && v.switch_slot(Slot::Lyrics, 1.)
+                            {
+                                slot_elapsed = Duration::ZERO;
+                                manual_slot_hold = false;
+                                dirty = true;
+                            }
+                        } else if slot_elapsed
+                            >= Duration::from_secs(cfg.weather_interval_sec as u64)
+                            && v.switch_slot(Slot::Weather, 1.)
+                        {
+                            slot_elapsed = Duration::ZERO;
+                            manual_slot_hold = false;
+                            dirty = true;
+                        }
+                    }
+                }
+                had_media = has_media;
+            }
             if let Some(c) = &mut card {
                 if let Some(l) = &listener {
                     let meta = l.flyout_meta(v);
@@ -1199,6 +1458,14 @@ fn session(
                 }
                 if c.tick().is_err() {
                     card = None;
+                }
+            }
+            if let Some(wc) = &mut weather_card {
+                if let Some(ws) = &weather_svc {
+                    wc.sync(&ws.state);
+                }
+                if wc.tick().is_err() {
+                    weather_card = None;
                 }
             }
             last = now;
@@ -1269,6 +1536,9 @@ fn session(
             let moving = moving
                 || popup.as_ref().is_some_and(menu::Popup::animating)
                 || card.as_ref().is_some_and(flyout::Popup::animating)
+                || weather_card
+                    .as_ref()
+                    .is_some_and(weather_flyout::Popup::animating)
                 || (surface.app.animating() && (show || probe));
             if moving != high_resolution {
                 if moving {
@@ -1288,6 +1558,9 @@ fn session(
                 .saturating_duration_since(Instant::now())
                 .as_millis() as u32;
             MsgWaitForMultipleObjectsEx(0, null(), wait.max(1), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        if raw_wheel_on {
+            set_raw_wheel(hwnd, false);
         }
         if high_resolution {
             timeEndPeriod(1);

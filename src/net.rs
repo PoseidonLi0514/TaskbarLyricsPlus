@@ -17,13 +17,20 @@ impl Drop for Handle {
 fn checked(p: *mut c_void) -> Option<Handle> {
     (!p.is_null()).then_some(Handle(p))
 }
-fn request(
+pub enum FetchOutcome {
+    Ok(Vec<u8>),
+    RateLimited(u64),
+    Err,
+}
+fn request_outcome(
     method: &str,
     url: &str,
     content_type: Option<&str>,
     body: Option<&[u8]>,
-) -> Option<Vec<u8>> {
-    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+) -> FetchOutcome {
+    let Some((host, path)) = url.strip_prefix("https://").and_then(|s| s.split_once('/')) else {
+        return FetchOutcome::Err;
+    };
     let update = method == "GET"
         && host == "github.com"
         && path.starts_with("ChissaQAQ/TaskbarLyrics/releases/download/")
@@ -37,24 +44,31 @@ fn request(
         | "mobilecdn.kugou.com"
         | "krcs.kugou.com"
         | "lyrics.kugou.com"
-        | "y.gtimg.cn" => "",
+        | "y.gtimg.cn"
+        | "api.open-meteo.com"
+        | "geocoding-api.open-meteo.com"
+        | "api.bigdatacloud.net" => "",
         _ if host.ends_with(".music.126.net") => "",
-        _ => return None,
+        _ => return FetchOutcome::Err,
     };
     if url.len() > 4096 || url.chars().any(char::is_control) {
-        return None;
+        return FetchOutcome::Err;
     }
     unsafe {
-        let sess = checked(WinHttpOpen(
+        let Some(sess) = checked(WinHttpOpen(
             w!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) TaskbarLyrics/2.0"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
             0,
-        ))?;
+        )) else {
+            return FetchOutcome::Err;
+        };
         WinHttpSetTimeouts(sess.0, 2800, 3500, 3500, 4500);
-        let conn = checked(WinHttpConnect(sess.0, wide(host).as_ptr(), 443, 0))?;
-        let req = checked(WinHttpOpenRequest(
+        let Some(conn) = checked(WinHttpConnect(sess.0, wide(host).as_ptr(), 443, 0)) else {
+            return FetchOutcome::Err;
+        };
+        let Some(req) = checked(WinHttpOpenRequest(
             conn.0,
             wide(method).as_ptr(),
             wide(&format!("/{path}")).as_ptr(),
@@ -62,7 +76,9 @@ fn request(
             wide(referer).as_ptr(),
             null(),
             WINHTTP_FLAG_SECURE,
-        ))?;
+        )) else {
+            return FetchOutcome::Err;
+        };
         let no_redirect = WINHTTP_DISABLE_REDIRECTS;
         if !update
             && WinHttpSetOption(
@@ -72,7 +88,7 @@ fn request(
                 4,
             ) == 0
         {
-            return None;
+            return FetchOutcome::Err;
         }
         let header_wide = content_type.map(|ct| wide(&format!("Content-Type: {ct}\r\n")));
         let (hdr_ptr, hdr_len) = match &header_wide {
@@ -86,7 +102,7 @@ fn request(
         if WinHttpSendRequest(req.0, hdr_ptr, hdr_len, body_ptr, body_len, body_len, 0) == 0
             || WinHttpReceiveResponse(req.0, null_mut()) == 0
         {
-            return None;
+            return FetchOutcome::Err;
         }
         let mut code = 0u32;
         let mut len = 4;
@@ -98,26 +114,65 @@ fn request(
             &mut len,
             null_mut(),
         ) == 0
-            || code != 200
         {
-            return None;
+            return FetchOutcome::Err;
+        }
+        if code == 429 || code == 503 {
+            let mut retry_secs = 0u32;
+            let mut retry_len = 4;
+            let secs = if WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&mut retry_secs as *mut u32).cast(),
+                &mut retry_len,
+                null_mut(),
+            ) != 0
+            {
+                retry_secs as u64
+            } else {
+                60
+            };
+            return FetchOutcome::RateLimited(secs.clamp(5, 3600));
+        }
+        if code != 200 {
+            return FetchOutcome::Err;
         }
         let mut out = vec![];
         let mut buf = [0u8; 16384];
         loop {
             let mut n = 0;
             if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as _, &mut n) == 0 {
-                return None;
+                return FetchOutcome::Err;
             }
             if n == 0 {
-                return Some(out);
+                return FetchOutcome::Ok(out);
             }
             out.extend_from_slice(&buf[..n as usize]);
             if out.len() > (if update { 32 } else { 4 }) * 1024 * 1024 {
-                return None;
+                return FetchOutcome::Err;
             }
         }
     }
+}
+fn request(
+    method: &str,
+    url: &str,
+    content_type: Option<&str>,
+    body: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    match request_outcome(method, url, content_type, body) {
+        FetchOutcome::Ok(bytes) => Some(bytes),
+        FetchOutcome::RateLimited(_) | FetchOutcome::Err => None,
+    }
+}
+pub fn get_outcome(url: &str) -> FetchOutcome {
+    if FIXTURES.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::weather::fixture_response(url)
+            .map(FetchOutcome::Ok)
+            .unwrap_or(FetchOutcome::Err);
+    }
+    request_outcome("GET", url, None, None)
 }
 pub fn get(url: &str) -> Option<Vec<u8>> {
     request("GET", url, None, None)
