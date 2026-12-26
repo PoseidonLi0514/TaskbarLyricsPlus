@@ -370,6 +370,13 @@ impl Panel {
                             );
                         }
                         ui.separator();
+                        switch(
+                            ui,
+                            "反转滚轮方向",
+                            "默认上滚内容上移、下滚内容下移，开启后反转方向",
+                            &mut c.weather_wheel_invert,
+                        );
+                        ui.separator();
                         select(
                             ui,
                             "定位方式",

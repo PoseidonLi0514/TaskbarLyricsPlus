@@ -73,6 +73,11 @@ fn raw_wheel_delta(lparam: LPARAM) -> Option<i16> {
     None
 }
 
+fn wheel_switch_dir(delta: i16, invert: bool) -> f32 {
+    let dir = if delta > 0 { 1. } else { -1. };
+    if invert { -dir } else { dir }
+}
+
 unsafe extern "system" fn procedure(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     unsafe {
         match m {
@@ -427,10 +432,21 @@ pub fn check() {
     s.app.cfg.show_progress = false;
     s.draw_at(16);
     assert!(s.app.progress_rail.is_none());
-    // 验证天气槽位绘制与纵向滚动切换动画
+    // 验证天气槽位绘制与纵向滚动切换动画（含滚轮方向反转）
+    assert_eq!(wheel_switch_dir(120, false), 1.);
+    assert_eq!(wheel_switch_dir(-120, false), -1.);
+    assert_eq!(wheel_switch_dir(120, true), -1.);
+    assert_eq!(wheel_switch_dir(-120, true), 1.);
+    let default_cfg: Config = serde_json::from_str("{}").unwrap();
+    assert!(!default_cfg.weather_wheel_invert);
+    let inverted_cfg: Config = serde_json::from_str(r#"{"weather_wheel_invert":true}"#).unwrap();
+    assert!(inverted_cfg.weather_wheel_invert);
     s.app.weather = Some(weather::fixture_snapshot());
     s.app.weather_status = weather::WeatherStatus::Ready;
-    assert!(s.app.switch_slot(Slot::Weather, 1.));
+    assert!(
+        s.app
+            .switch_slot(Slot::Weather, wheel_switch_dir(120, false))
+    );
     assert!(s.app.animating());
     s.draw_at(120);
     assert!(s.app.animating());
@@ -438,6 +454,36 @@ pub fn check() {
     assert!(!s.app.animating());
     assert!(s.app.is_weather());
     assert!(s.app.visible >= 112.);
+    assert!(s.app.switch_slot(Slot::Lyrics, wheel_switch_dir(120, true)));
+    assert!(s.app.animating());
+    s.draw_at(520);
+    assert!(s.app.animating());
+    s.draw_at(800);
+    assert!(!s.app.animating());
+    assert!(!s.app.is_weather());
+    let mean_y = |invert: bool| {
+        let mut t = Surface::new(280, 48, 1.);
+        t.app.cfg.show_progress = false;
+        t.app.weather = Some(weather::fixture_snapshot());
+        t.app.weather_status = weather::WeatherStatus::Ready;
+        t.draw_at(0);
+        assert!(
+            t.app
+                .switch_slot(Slot::Weather, wheel_switch_dir(120, invert))
+        );
+        t.draw_at(160);
+        let (mut sum_y, mut sum_a) = (0f64, 0f64);
+        for (idx, &px) in t.pixels().iter().enumerate() {
+            let a = (px >> 24) as f64;
+            if a > 0. {
+                sum_y += (idx / 280) as f64 * a;
+                sum_a += a;
+            }
+        }
+        assert!(sum_a > 0.);
+        sum_y / sum_a
+    };
+    assert!(mean_y(false) > mean_y(true) + 10.);
     assert_eq!(
         desktop::gap(1200, vec![(0, 100), (450, 750), (1100, 1200)], true),
         Some((756, 1094))
@@ -741,11 +787,12 @@ fn session(
                 if !transient && stamp() != modified {
                     let current = stamp();
                     let next = Config::load();
-                    // 偏移和第二行都在原会话内更新，保留播放进度。
+                    // 偏移、第二行和滚轮方向都在原会话内更新，保留播放进度。
                     if next
                         != (Config {
                             offset_ms: next.offset_ms,
                             second_line: next.second_line.clone(),
+                            weather_wheel_invert: next.weather_wheel_invert,
                             ..cfg.clone()
                         })
                     {
@@ -755,6 +802,7 @@ fn session(
                     modified = current;
                     cfg.offset_ms = next.offset_ms;
                     cfg.second_line = next.second_line;
+                    cfg.weather_wheel_invert = next.weather_wheel_invert;
                     popup = None;
                     if let Some(l) = &mut listener {
                         l.set_global_offset(cfg.offset_ms);
@@ -1084,7 +1132,7 @@ fn session(
                             } else {
                                 Slot::Weather
                             };
-                            let dir = if delta > 0 { 1. } else { -1. };
+                            let dir = wheel_switch_dir(delta, cfg.weather_wheel_invert);
                             if v.switch_slot(next, dir) {
                                 card = None;
                                 weather_card = None;
