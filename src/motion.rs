@@ -27,6 +27,20 @@ pub fn marquee(age: f32, overflow: f32) -> f32 {
     let period = (overflow / 28.).clamp(2., 10.) * 1000.;
     overflow * sine((age / period) % 2.)
 }
+pub fn ticker(age: f32, width: f32, gap: f32) -> f32 {
+    if age <= 0. || width <= 0. {
+        return 0.;
+    }
+    let span = width + gap;
+    let scroll_ms = span / 34. * 1000.;
+    let pause_ms = 1200.;
+    let phase = age % (scroll_ms + pause_ms);
+    if phase < scroll_ms {
+        phase / scroll_ms * span
+    } else {
+        0.
+    }
+}
 #[derive(Default, Clone, Copy)]
 pub struct Layers {
     pub mask: f32,

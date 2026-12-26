@@ -123,7 +123,7 @@ impl Default for Config {
             text_color: "#FFFFFF".into(),
             trans_color: "#C8C8C8".into(),
             width: 280,
-            fixed_width: false,
+            fixed_width: true,
             text_align: "left".into(),
             show_controls: true,
             mode: "floating".into(),

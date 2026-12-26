@@ -11,6 +11,8 @@ pub const TOP: &str = "晚风穿过长街灯火慢慢亮起来";
 pub const NEXT: &str = "沿着星光走向下一个站台";
 pub const LINE_MS: u64 = 3250;
 const SLOT_MS: f32 = 320.;
+const INFO_TICKER_DELAY: f32 = 700.;
+const INFO_TICKER_GAP: f32 = 40.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Slot {
@@ -54,6 +56,13 @@ pub struct Lyrics {
     pause_since: Option<u64>,
     info_mode: bool,
     info_space: f32,
+    info_active: bool,
+    info_controls: bool,
+    info_start: u64,
+    info_pan: f32,
+    info_sub_pan: f32,
+    info_title: String,
+    info_artist: String,
     slot_from: Slot,
     slot_start: u64,
     slot_dir: f32,
@@ -309,9 +318,9 @@ impl Lyrics {
         };
         let hover_active = interactive && self.hover;
         let info = hover_active || self.info_mode;
-        let label_w = f
-            .measure(font, &self.title)
-            .max(f.measure(Font::ui(small), &self.artist));
+        let title_w = f.measure(font, &self.title);
+        let artist_w = f.measure(Font::ui(small), &self.artist);
+        let label_w = title_w.max(artist_w);
         // 无封面时给文字留出左边距。右边距始终在圆角背景以内。
         let inset = if cover == 0. { 8. } else { 0. };
         let end = 8.;
@@ -328,15 +337,15 @@ impl Lyrics {
         let controls = hover_active
             && self.cfg.show_controls
             && !self.title.is_empty()
-            && r.w - cover >= strip_full + end + label_w.clamp(24., size * 3.);
+            && max_w - cover >= strip_full + end + label_w.clamp(24., size * 3.);
         let art_w = if controls { strip_full } else { 0. };
-        let info_w = if fixed && !hover_active {
+        let info_w = if fixed {
             max_w
         } else {
             let compact = right && (controls || cover > 0.);
             let preferred = label_w + if compact { end } else { margin };
             let label = preferred.clamp(if compact { 32. } else { 80. }, self.cfg.width as f32);
-            (label + cover + art_w).min(r.w)
+            (label + cover + art_w).min(max_w)
         };
         let target = if info { info_w } else { line_w };
         let layers =
@@ -433,10 +442,43 @@ impl Lyrics {
         let secondary_y =
             ((r.h - block_h(false)) * 0.5).round() + line_h + 3. + sub_h * 0.5 + small * 0.29 + dy;
         self.motion.scrolling = false;
-        // 宽度只在进场时确定。动画期间整体平移，不让省略号和字形随遮罩重排。
+        // 宽度只在进场时确定。动画期间整体平移，不让字形随遮罩重排。
         if info {
             self.info_space =
                 (info_w - cover - art_w - end - if controls { 0. } else { inset }).max(1.)
+        }
+        if hover_active && slot_alpha > 0.005 {
+            if !self.info_active
+                || self.info_controls != controls
+                || self.info_title != self.title
+                || self.info_artist != self.artist
+            {
+                self.info_start = self.motion.now;
+                self.info_pan = 0.;
+                self.info_sub_pan = 0.;
+                self.info_title.clone_from(&self.title);
+                self.info_artist.clone_from(&self.artist);
+            }
+            self.info_active = true;
+            self.info_controls = controls;
+            let title_over = title_w > self.info_space;
+            let artist_over = !self.artist.is_empty() && artist_w > self.info_space;
+            let info_age =
+                (self.motion.now.saturating_sub(self.info_start) as f32 - INFO_TICKER_DELAY)
+                    .max(0.);
+            self.info_pan = if title_over {
+                ticker(info_age, title_w, INFO_TICKER_GAP)
+            } else {
+                0.
+            };
+            self.info_sub_pan = if artist_over {
+                ticker(info_age, artist_w, INFO_TICKER_GAP)
+            } else {
+                0.
+            };
+            self.motion.scrolling |= title_over || artist_over;
+        } else {
+            self.info_active = false;
         }
         if layers.info * slot_alpha > 0. {
             let slot_x = if right {
@@ -445,26 +487,54 @@ impl Lyrics {
                 edge + text_shift
             };
             let slot = Rect::new(slot_x, 0., self.info_space, r.h);
+            let scroll_info = hover_active || !self.info_mode;
             f.within(outer_clip, |f| {
-                Self::label(
-                    f,
-                    font,
-                    &self.title,
-                    slot,
-                    align,
-                    baseline(self.artist.is_empty()),
-                    colors.0.alpha(layers.info * slot_alpha),
-                );
-                if !self.artist.is_empty() {
-                    Self::label(
+                if scroll_info {
+                    Self::scroll_label(
                         f,
-                        Font::ui(small),
-                        &self.artist,
+                        font,
+                        &self.title,
                         slot,
                         align,
-                        secondary_y,
-                        colors.1.alpha(layers.info * slot_alpha),
+                        baseline(self.artist.is_empty()),
+                        colors.0.alpha(layers.info * slot_alpha),
+                        self.info_pan,
+                        INFO_TICKER_GAP,
                     );
+                    if !self.artist.is_empty() {
+                        Self::scroll_label(
+                            f,
+                            Font::ui(small),
+                            &self.artist,
+                            slot,
+                            align,
+                            secondary_y,
+                            colors.1.alpha(layers.info * slot_alpha),
+                            self.info_sub_pan,
+                            INFO_TICKER_GAP,
+                        );
+                    }
+                } else {
+                    Self::label(
+                        f,
+                        font,
+                        &self.title,
+                        slot,
+                        align,
+                        baseline(self.artist.is_empty()),
+                        colors.0.alpha(layers.info * slot_alpha),
+                    );
+                    if !self.artist.is_empty() {
+                        Self::label(
+                            f,
+                            Font::ui(small),
+                            &self.artist,
+                            slot,
+                            align,
+                            secondary_y,
+                            colors.1.alpha(layers.info * slot_alpha),
+                        );
+                    }
                 }
             });
         }
@@ -776,6 +846,33 @@ impl Lyrics {
                 self.overlay(0x99, 0x99, 1.),
                 rect,
             );
+        }
+    }
+    fn scroll_label(
+        f: &mut Frame,
+        font: Font,
+        s: &str,
+        clip: Rect,
+        align: f32,
+        y: f32,
+        color: Color,
+        pan: f32,
+        gap: f32,
+    ) {
+        let w = f.measure(font, s);
+        if w <= clip.w {
+            f.text(font, (clip.x + (clip.w - w) * align, y), s, color, clip);
+            return;
+        }
+        let span = w + gap;
+        let offset = pan.rem_euclid(span);
+        let x1 = clip.x - offset;
+        if x1 + w > clip.x {
+            f.text(font, (x1, y), s, color, clip);
+        }
+        let x2 = x1 + span;
+        if x2 < clip.right() {
+            f.text(font, (x2, y), s, color, clip);
         }
     }
     fn label(f: &mut Frame, font: Font, s: &str, clip: Rect, align: f32, y: f32, color: Color) {

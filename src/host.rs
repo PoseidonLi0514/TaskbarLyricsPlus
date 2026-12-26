@@ -439,6 +439,51 @@ pub fn check() {
     assert_eq!(wheel_switch_dir(-120, true), 1.);
     let default_cfg: Config = serde_json::from_str("{}").unwrap();
     assert!(!default_cfg.weather_wheel_invert);
+    assert!(default_cfg.fixed_width);
+    // 验证固定宽度模式下悬停不改变总宽度和进度条，且长歌名在悬停区域内横向滚动
+    let mut hover_fixed = Surface::configured(328, 48, 1., default_cfg.clone());
+    hover_fixed.app.title = "晴天".into();
+    hover_fixed.app.artist = "周杰伦".into();
+    hover_fixed.app.song_duration = 200_000;
+    hover_fixed.app.song_position = 100_000;
+    hover_fixed.app.set("短句", "", 0, vec![]);
+    hover_fixed.draw_at(0);
+    let base_visible = hover_fixed.app.visible;
+    let base_rail = hover_fixed.app.progress_rail.expect("base rail");
+    assert!((base_visible - 328.).abs() < 0.5);
+    hover_fixed.app.hover = true;
+    hover_fixed.draw_at(50);
+    hover_fixed.draw_at(400);
+    assert!((hover_fixed.app.visible - base_visible).abs() < 0.5);
+    assert_eq!(hover_fixed.app.progress_rail, Some(base_rail));
+    assert!(!hover_fixed.app.animating());
+    hover_fixed.app.title = "晚风穿过长街灯火慢慢亮起来沿着星光走向下一个站台".into();
+    hover_fixed.draw_at(420);
+    let before_scroll = hover_fixed.pixels().to_vec();
+    hover_fixed.draw_at(1800);
+    assert!((hover_fixed.app.visible - base_visible).abs() < 0.5);
+    assert_eq!(hover_fixed.app.progress_rail, Some(base_rail));
+    assert!(hover_fixed.app.animating());
+    assert_ne!(before_scroll, hover_fixed.pixels());
+    // 验证单向无缝跑马灯：滚动阶段单调向前，一轮结束后回到 0 停顿，不反向倒退
+    let p1 = crate::motion::ticker(1000., 300., 40.);
+    let p2 = crate::motion::ticker(5000., 300., 40.);
+    let p_pause = crate::motion::ticker(10_500., 300., 40.);
+    assert!(p2 > p1 && p1 > 0. && p_pause == 0.);
+    // 非固定宽度模式下，悬停也不超过 max_w
+    let mut adaptive_cfg = default_cfg.clone();
+    adaptive_cfg.fixed_width = false;
+    let mut hover_adapt = Surface::configured(450, 48, 1., adaptive_cfg);
+    hover_adapt.app.title = "晚风穿过长街灯火慢慢亮起来沿着星光走向下一个站台".into();
+    hover_adapt.app.artist = "北方".into();
+    hover_adapt.app.set("短句", "", 0, vec![]);
+    hover_adapt.draw_at(0);
+    assert!(hover_adapt.app.visible < 328.);
+    hover_adapt.app.hover = true;
+    hover_adapt.draw_at(50);
+    hover_adapt.draw_at(400);
+    assert!(hover_adapt.app.visible <= 328. + 0.5);
+    assert!(hover_adapt.app.animating());
     let inverted_cfg: Config = serde_json::from_str(r#"{"weather_wheel_invert":true}"#).unwrap();
     assert!(inverted_cfg.weather_wheel_invert);
     s.app.weather = Some(weather::fixture_snapshot());
@@ -663,12 +708,7 @@ fn session(
             (48. * scale).round() as i32
         };
         let cx = ((cfg.width as f32 * scale).round() as i32
-            + if cfg.show_cover && !demo { cy } else { 0 }
-            + if cfg.show_controls && !transient {
-                (122. * scale).round() as i32
-            } else {
-                0
-            })
+            + if cfg.show_cover && !demo { cy } else { 0 })
         .min(rect.right - rect.left);
         if cx < 1 || !(18..=256).contains(&cy) {
             return Err(Error::other("unsupported taskbar size"));
